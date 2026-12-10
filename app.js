@@ -3,10 +3,11 @@ const SUPABASE_URL = 'https://akfdtbfbjzwlginrwrad.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFrZmR0YmZianp3bGdpbnJ3cmFkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY0Njc0NzUsImV4cCI6MjEwMjA0MzQ3NX0.Sr6UDUjxjHRd1kRejHwQSzsB6Ci9rPsBzaZosi3J-G0';
 const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 let currentUser = null;
+const TEAM_EMAIL_DOMAIN = 'naipfefferle.com';
 function currentUserEmail(){ return (currentUser && currentUser.email) || ''; }
 function currentUserId(){ return currentUser && currentUser.id; }
 
-let state = { contacts:[], deals:[], calls:[], activities:[], listings:[], listingInterests:[], todos:[], goals:[], marketComps:[], meetings:[], poolGames:[], leads:[], buyerProfiles:[] };
+let state = { contacts:[], deals:[], calls:[], activities:[], listings:[], listingInterests:[], todos:[], goals:[], marketComps:[], meetings:[], leads:[] };
 
 /* ---------- row <-> app object mappers ---------- */
 function contactFromRow(r){
@@ -69,9 +70,6 @@ function meetingToRow(m){
   return { title:m.title, meeting_date:m.meetingDate||null, meeting_time:m.meetingTime||null,
     notes:m.notes||null, owner_email:m.ownerEmail||null };
 }
-function poolGameFromRow(r){
-  return { id:r.id, players:r.players||[], winnerName:r.winner_name||'', playedAt:r.played_at, loggedBy:r.logged_by||'' };
-}
 function leadFromRow(r){
   return { id:r.id, source:r.source||'Manual', sourceUrl:r.source_url||'', title:r.title||'', snippet:r.snippet||'',
     author:r.author||'', postedAt:r.posted_at||null, locationText:r.location_text||'', signalType:r.signal_type||'Unclear',
@@ -85,20 +83,6 @@ function leadToRow(l){
     property_type_guess:l.propertyTypeGuess||null, keywords_matched:l.keywordsMatched||[], confidence_score:l.confidenceScore||0,
     status:l.status||'New', contact_id:l.contactId||null, notes:l.notes||null, owner_email:l.ownerEmail||null,
     contact_phone:l.contactPhone||null, contact_website:l.contactWebsite||null };
-}
-function buyerProfileFromRow(r){
-  return { id:r.id, contactId:r.contact_id||null, label:r.label||'', industries:r.industries||[],
-    minPrice:r.min_price, maxPrice:r.max_price, minRevenue:r.min_revenue, maxRevenue:r.max_revenue,
-    minCashFlow:r.min_cash_flow, maxCashFlow:r.max_cash_flow, locations:r.locations||'',
-    realEstatePreference:r.real_estate_preference||'Any', status:r.status||'Active', notes:r.notes||'',
-    ownerEmail:r.owner_email||'', createdAt:r.created_at, updatedAt:r.updated_at };
-}
-function buyerProfileToRow(b){
-  return { contact_id:b.contactId||null, label:b.label, industries:b.industries||[],
-    min_price:numOrNull(b.minPrice), max_price:numOrNull(b.maxPrice), min_revenue:numOrNull(b.minRevenue),
-    max_revenue:numOrNull(b.maxRevenue), min_cash_flow:numOrNull(b.minCashFlow), max_cash_flow:numOrNull(b.maxCashFlow),
-    locations:b.locations||null, real_estate_preference:b.realEstatePreference||'Any', status:b.status||'Active',
-    notes:b.notes||null, owner_email:b.ownerEmail||null };
 }
 function numOrNull(v){ return (v===''||v==null||isNaN(Number(v))) ? null : Number(v); }
 
@@ -360,26 +344,18 @@ async function loadAllData(){
   meetingsSchemaReady = !meetingsRes.error;
   state.meetings = meetingsSchemaReady ? (meetingsRes.data||[]).map(meetingFromRow) : [];
 
-  const poolRes = await supabaseClient.from('pool_games').select('*').order('played_at',{ascending:false});
-  poolGamesSchemaReady = !poolRes.error;
-  state.poolGames = poolGamesSchemaReady ? (poolRes.data||[]).map(poolGameFromRow) : [];
 
   const leadsRes = await supabaseClient.from('leads').select('*').order('created_at',{ascending:false});
   leadsSchemaReady = !leadsRes.error;
   state.leads = leadsSchemaReady ? (leadsRes.data||[]).map(leadFromRow) : [];
 
-  const buyerProfilesRes = await supabaseClient.from('buyer_profiles').select('*').order('created_at',{ascending:false});
-  buyerProfilesSchemaReady = !buyerProfilesRes.error;
-  state.buyerProfiles = buyerProfilesSchemaReady ? (buyerProfilesRes.data||[]).map(buyerProfileFromRow) : [];
   return true;
 }
 let todosGoalsSchemaReady = true;
 let marketCompsSchemaReady = true;
 let listingsSchemaReady = true;
 let meetingsSchemaReady = true;
-let poolGamesSchemaReady = true;
 let leadsSchemaReady = true;
-let buyerProfilesSchemaReady = true;
 
 async function logActivity(type, description, contactId, dealId){
   const { error } = await supabaseClient.from('activities').insert({
@@ -404,9 +380,7 @@ function subscribeRealtime(){
     .on('postgres_changes', { event:'*', schema:'public', table:'goals' }, onRemoteChange)
     .on('postgres_changes', { event:'*', schema:'public', table:'market_comps' }, onRemoteChange)
     .on('postgres_changes', { event:'*', schema:'public', table:'meetings' }, onRemoteChange)
-    .on('postgres_changes', { event:'*', schema:'public', table:'pool_games' }, onRemoteChange)
     .on('postgres_changes', { event:'*', schema:'public', table:'leads' }, onRemoteChange)
-    .on('postgres_changes', { event:'*', schema:'public', table:'buyer_profiles' }, onRemoteChange)
     .subscribe();
 }
 function onRemoteChange(){
@@ -537,14 +511,14 @@ function openCsvImportModal(rows){
 }
 
 /* ---------- routing ---------- */
-const routes = { dashboard: renderDashboard, prospects: renderProspects, coldcall: renderColdCall, deals: renderDeals, commissions: renderCommissions, listings: renderListings, goals: renderGoals, news: renderNews, individuals: renderIndividuals, pool: renderPool, activity: renderActivity, leads: renderLeads, buyers: renderBuyers };
+const routes = { dashboard: renderDashboard, prospects: renderProspects, coldcall: renderColdCall, deals: renderDeals, commissions: renderCommissions, listings: renderListings, goals: renderGoals, news: renderNews, activity: renderActivity, leads: renderLeads, settings: renderSettings };
 let coldCallActiveId = null;
 let currentSearch = '';
 
 function navigate(){
   const hash = (location.hash || '#dashboard').slice(1);
   const route = routes[hash] ? hash : 'dashboard';
-  document.querySelectorAll('.nav a').forEach(a=>a.classList.toggle('active', a.dataset.route===route));
+  document.querySelectorAll('.sidebar [data-route]').forEach(a=>a.classList.toggle('active', a.dataset.route===route));
   routes[route]();
 }
 window.addEventListener('hashchange', navigate);
@@ -2106,6 +2080,7 @@ function openEmailComposer(contact, listing){
         <div class="modal-foot">
           <button class="btn outline" id="cancelBtn">Close</button>
           <button class="btn outline" id="copyBtn">Copy</button>
+          <button class="btn outline" id="assistBtn">Write it with the Assistant</button>
           <button class="btn gold" id="mailBtn">Open in Mail App</button>
         </div>
       </div>
@@ -2132,6 +2107,11 @@ function openEmailComposer(contact, listing){
       await navigator.clipboard.writeText(text);
       toast('Copied to clipboard');
     }catch(e){ toast('Could not copy — select and copy manually'); }
+  };
+  root.querySelector('#assistBtn').onclick = ()=>{
+    close();
+    window.assistantHandoff = { agent:'email', prompt: `Write an email to ${contact.name}${contact.company? ' at '+contact.company:''}${contact.email? ' ('+contact.email+')':''}${listing? ' about the listing at '+listing.address:''}. Use what's in the CRM about them, and save it to my Outlook drafts for me to review.` };
+    location.hash = '#assistant';
   };
   root.querySelector('#mailBtn').onclick = ()=>{
     const to = encodeURIComponent(root.querySelector('#e_to').value.trim());
@@ -2198,7 +2178,7 @@ function moneyGoalChartHtml(goal){
             <text x="${CHART_VW-CHART_MR}" y="${targetY-6}" text-anchor="end" font-size="10" font-weight="700" fill="var(--navy-950)">Goal ${money(target)}</text>`:''}
           ${areaPath? `<path d="${areaPath}" fill="url(#${gradId})" stroke="none"/>`:''}
           ${linePath? `<path d="${linePath}" fill="none" stroke="var(--red)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`:''}
-          ${last? `<circle cx="${last.x}" cy="${last.y}" r="5" fill="var(--red)" stroke="#fff" stroke-width="2"/>
+          ${last? `<circle cx="${last.x}" cy="${last.y}" r="5" fill="var(--red)" stroke="var(--surface)" stroke-width="2"/>
             <text x="${Math.min(last.x, CHART_VW-CHART_MR-70)}" y="${Math.max(last.y-12, CHART_MT+10)}" font-size="11" font-weight="800" fill="var(--text)">${money(current)}</text>`:''}
           <line class="crosshair" x1="0" y1="${CHART_MT}" x2="0" y2="${CHART_MT+PH}" stroke="var(--slate-400)" stroke-width="1" style="display:none;"/>
           <text x="${CHART_ML}" y="${CHART_VH-8}" font-size="10" fill="var(--text-dim)">${points.length?dateLabel(points[0].date):''}</text>
@@ -2685,295 +2665,56 @@ function renderNews(){
   loadNewsIntoView();
 }
 
-/* ---------- Individuals (solar system) ---------- */
-function renderIndividuals(){
+/* ---------- Settings ---------- */
+function renderSettings(){
   const view = document.getElementById('view');
-  view.className = 'view view-space';
-  const emails = knownStaffEmails();
-  const baseRadius = 80, radiusStep = 64, baseDuration = 26, durationStep = 12;
+  view.className = 'view';
   view.innerHTML = `
-    <div class="page-head">
-      <div><h1>Individuals</h1><p>Hover a planet to see who it is — click to open their goals &amp; to-do list</p></div>
-    </div>
-    <div class="solar-system" id="solarSystem">
-      <div class="sun" title="NAI Pfefferle"></div>
-      ${emails.length? emails.map((email,i)=>{
-        const r = baseRadius + i*radiusStep;
-        const dur = baseDuration + i*durationStep;
-        const color = PLANET_COLORS[i % PLANET_COLORS.length];
-        const isMe = email===currentUserEmail();
-        const label = ownerLabel(email);
-        const nice = label.charAt(0).toUpperCase()+label.slice(1) + (isMe?' (You)':'');
-        return `
-        <div class="orbit-ring" style="--r:${r}px;">
-          <div class="orbit-pivot" style="animation-duration:${dur}s;">
-            <div class="planet-anchor">
-              <div class="planet-body${isMe?' is-me':''}" data-email="${esc(email)}" data-tooltip="${esc(nice)}" style="background:${color};color:#fff;animation-duration:${dur}s;">${esc(initials(label))}</div>
-            </div>
+    <div class="page-head"><div><h1>Settings</h1><p>Your account, the team's data, and the Assistant's connections.</p></div></div>
+    <div class="settings-grid">
+      <div class="panel">
+        <div class="panel-head"><h3>Your account</h3></div>
+        <div class="panel-body">
+          <p>Signed in as <b>${esc(currentUserEmail())}</b>.</p>
+          <div class="settings-actions"><button class="btn outline" id="st_signout">Sign out</button></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Backups</h3></div>
+        <div class="panel-body">
+          <p>Download everything in the CRM as one file, or restore from a file you downloaded earlier. Restoring adds records; it doesn't remove anything.</p>
+          <div class="settings-actions">
+            <button class="btn gold" id="st_export">Download backup</button>
+            <label class="btn outline" for="st_import">Restore from backup</label>
+            <input type="file" id="st_import" accept="application/json" hidden>
           </div>
-        </div>`;
-      }).join('') : ''}
-    </div>
-  `;
-  view.querySelectorAll('.planet-body').forEach(p=>{
-    p.onclick = ()=>openProfilePopup(p.dataset.email);
-  });
-}
-
-function renderProfileTodos(root, containerId){
-  const container = root.querySelector('#'+containerId);
-  if(!container) return;
-  const myTodos = state.todos.filter(t=>!t.done);
-  container.innerHTML = myTodos.length
-    ? myTodos.map(t=>todoItemHtml({ kind:'todo', id:t.id, label:t.title, dueDate:t.dueDate, sortDate:t.dueDate||'9999-99-99' })).join('')
-    : '<div class="empty">Nothing on your list — add something below.</div>';
-  container.querySelectorAll('.todo-row').forEach(row=>{
-    const id = row.dataset.id;
-    row.querySelector('.todo-check').onchange = async ()=>{
-      const { error } = await supabaseClient.from('todos').update({ done:true }).eq('id', id);
-      if(error){ toast('Failed: '+error.message); return; }
-      await loadAllData();
-      renderProfileTodos(root, containerId);
-    };
-    row.querySelector('.todo-del').onclick = async ()=>{
-      const { error } = await supabaseClient.from('todos').delete().eq('id', id);
-      if(error){ toast('Failed: '+error.message); return; }
-      await loadAllData();
-      renderProfileTodos(root, containerId);
-    };
-  });
-}
-
-function openProfilePopup(email){
-  const isMe = email===currentUserEmail();
-  const label = ownerLabel(email);
-  const nice = label.charAt(0).toUpperCase()+label.slice(1);
-  const idx = knownStaffEmails().indexOf(email);
-  const color = PLANET_COLORS[Math.max(0,idx) % PLANET_COLORS.length];
-  const goals = state.goals.filter(g=>g.ownerEmail===email);
-  const moneyGoals = goals.filter(g=>g.metric==='Commission Earned');
-  const otherGoals = goals.filter(g=>g.metric!=='Commission Earned');
-
-  const html = `
-    <div class="modal-overlay">
-      <div class="modal">
-        <div class="modal-head">
-          <h3 style="display:flex;align-items:center;gap:10px;">
-            <span style="width:26px;height:26px;border-radius:50%;background:${color};box-shadow:0 0 12px ${color};display:inline-block;"></span>
-            ${esc(nice)}${isMe?' (You)':''}
-          </h3>
-          <button class="modal-close">&times;</button>
         </div>
-        <div class="modal-body">
-          <div class="field-label" style="margin-top:0;">Goals</div>
-          ${moneyGoals.length? `<div class="money-goals-list" style="margin-bottom:16px;">${moneyGoals.map(moneyGoalChartHtml).join('')}</div>`:''}
-          ${otherGoals.length? `<div class="stat-grid" style="margin-bottom:16px;">${otherGoals.map(goalCardHtml).join('')}</div>` : (moneyGoals.length? '' : '<div class="empty" style="text-align:left;padding:6px 0 16px;">No goals set yet.</div>')}
-
-          <div class="field-label" style="margin-top:18px;">To-Do List</div>
-          ${isMe? `
-            <div id="profileTodoList" class="todo-list"></div>
-            <div class="todo-add-row">
-              <input type="text" id="profileNewTodoText" placeholder="Add a to-do…">
-              <input type="date" id="profileNewTodoDate">
-              <button class="btn gold sm" id="profileAddTodoBtn">Add</button>
-            </div>
-          ` : `<div class="empty" style="text-align:left;padding:6px 0;">To-do lists are private — only ${esc(nice)} can see this one.</div>`}
+      </div>
+      <div class="panel" id="st_assistantPanel">
+        <div class="panel-head"><h3>Assistant connections</h3></div>
+        <div class="panel-body"><p>Loading…</p></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Practice data</h3></div>
+        <div class="panel-body">
+          <p>Adds a set of made-up contacts and deals so new teammates can practice. They mix in with real records, so delete them afterwards.</p>
+          <div class="settings-actions"><button class="btn outline" id="st_seed">Add practice data</button></div>
         </div>
-        <div class="modal-foot"><button class="btn outline" id="cancelBtn">Close</button></div>
+      </div>
+      <div class="panel danger-zone">
+        <div class="panel-head"><h3>Delete all data</h3></div>
+        <div class="panel-body">
+          <p>Permanently deletes every contact, deal, call and activity for the whole team. Download a backup first.</p>
+          <div class="settings-actions"><button class="btn danger" id="st_wipe">Delete all data…</button></div>
+        </div>
       </div>
     </div>`;
-  const root = document.getElementById('modalRoot');
-  root.innerHTML = html;
-  const close = ()=>root.innerHTML='';
-  root.querySelector('.modal-close').onclick = close;
-  root.querySelector('#cancelBtn').onclick = close;
-  root.querySelector('.modal-overlay').addEventListener('click', e=>{ if(e.target.classList.contains('modal-overlay')) close(); });
-
-  if(otherGoals.length) wireGoalCards(()=>openProfilePopup(email));
-  if(moneyGoals.length) wireMoneyGoalCharts(()=>openProfilePopup(email));
-
-  if(isMe){
-    renderProfileTodos(root, 'profileTodoList');
-    root.querySelector('#profileAddTodoBtn').onclick = async ()=>{
-      const textEl = root.querySelector('#profileNewTodoText');
-      const title = textEl.value.trim();
-      if(!title) return;
-      const dueDate = root.querySelector('#profileNewTodoDate').value || null;
-      const { error } = await supabaseClient.from('todos').insert({ user_id: currentUserId(), title, due_date: dueDate });
-      if(error){ toast('Failed to add: '+error.message); return; }
-      await loadAllData();
-      renderProfileTodos(root, 'profileTodoList');
-      textEl.value = '';
-      root.querySelector('#profileNewTodoDate').value = '';
-    };
-    root.querySelector('#profileNewTodoText').addEventListener('keydown', e=>{
-      if(e.key==='Enter') root.querySelector('#profileAddTodoBtn').click();
-    });
-  }
-}
-
-/* ---------- Pool Room ---------- */
-let poolGame = { players: [{ name:'Player 1', score:0 }, { name:'Player 2', score:0 }] };
-
-function poolTableSvg(){
-  return `
-  <svg viewBox="0 0 800 460" class="pool-table-svg">
-    <defs>
-      <radialGradient id="poolGlow" cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stop-color="#fff6cc" stop-opacity="0.55"/>
-        <stop offset="100%" stop-color="#fff6cc" stop-opacity="0"/>
-      </radialGradient>
-      <radialGradient id="bulbGlow" cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stop-color="#fff9dd" stop-opacity="0.95"/>
-        <stop offset="100%" stop-color="#fff9dd" stop-opacity="0"/>
-      </radialGradient>
-    </defs>
-    <rect x="0" y="0" width="800" height="460" fill="#0a0705"/>
-    <polygon points="370,95 430,95 610,275 190,275" fill="#ffdd88" opacity="0.08"/>
-    <rect x="90" y="150" width="620" height="230" rx="28" fill="#4a2c18"/>
-    <rect x="122" y="178" width="556" height="174" rx="14" fill="#1a6b45"/>
-    <ellipse cx="400" cy="265" rx="190" ry="75" fill="url(#poolGlow)"/>
-    <circle cx="150" cy="192" r="15" fill="#0a0a0a"/>
-    <circle cx="650" cy="192" r="15" fill="#0a0a0a"/>
-    <circle cx="150" cy="338" r="15" fill="#0a0a0a"/>
-    <circle cx="650" cy="338" r="15" fill="#0a0a0a"/>
-    <circle cx="400" cy="180" r="13" fill="#0a0a0a"/>
-    <circle cx="400" cy="350" r="13" fill="#0a0a0a"/>
-    <g>
-      <circle cx="330" cy="255" r="12" fill="#f4f1e8"/>
-      <circle cx="326" cy="251" r="4" fill="#fff" opacity="0.7"/>
-      <circle cx="395" cy="248" r="12" fill="#111"/>
-      <circle cx="391" cy="244" r="4" fill="#fff" opacity="0.5"/>
-      <text x="395" y="252" font-size="10" fill="#fff" text-anchor="middle" font-weight="700">8</text>
-      <circle cx="440" cy="270" r="12" fill="#c94b3f"/>
-      <circle cx="436" cy="266" r="4" fill="#fff" opacity="0.5"/>
-      <circle cx="370" cy="290" r="12" fill="#2f6fed"/>
-      <circle cx="366" cy="286" r="4" fill="#fff" opacity="0.5"/>
-      <circle cx="460" cy="230" r="12" fill="#e0b23a"/>
-      <circle cx="456" cy="226" r="4" fill="#fff" opacity="0.5"/>
-      <circle cx="320" cy="300" r="12" fill="#3aa655"/>
-      <circle cx="316" cy="296" r="4" fill="#fff" opacity="0.5"/>
-      <circle cx="480" cy="290" r="12" fill="#8a4fd6"/>
-      <circle cx="476" cy="286" r="4" fill="#fff" opacity="0.5"/>
-    </g>
-    <line x1="400" y1="0" x2="400" y2="55" stroke="#222" stroke-width="3"/>
-    <polygon points="365,55 435,55 465,95 335,95" fill="#1f1f1f" stroke="#000" stroke-width="1"/>
-    <ellipse cx="400" cy="95" rx="45" ry="10" fill="url(#bulbGlow)"/>
-  </svg>`;
-}
-
-function renderPoolLeaderboard(){
-  const el = document.getElementById('poolLeaderboard');
-  if(!el) return;
-  if(!poolGamesSchemaReady){
-    el.innerHTML = `<div class="empty">Run <code>schema_v10.sql</code> to enable the leaderboard.</div>`;
-    return;
-  }
-  const wins = {};
-  state.poolGames.forEach(g=>{ if(g.winnerName) wins[g.winnerName] = (wins[g.winnerName]||0)+1; });
-  const sorted = Object.entries(wins).sort((a,b)=>b[1]-a[1]);
-  el.innerHTML = sorted.length ? `<div class="row-list">${sorted.map(([name,n],i)=>`
-    <div class="row-item">
-      <div class="avatar">${i===0?'🏆':esc(initials(name))}</div>
-      <div class="row-main"><div class="row-title">${esc(name)}</div><div class="row-sub">${n} win${n===1?'':'s'}</div></div>
-    </div>`).join('')}</div>` : '<div class="empty">No games recorded yet — go play!</div>';
-}
-
-function poolScoreboardHtml(){
-  return poolGame.players.map((p,i)=>`
-    <div class="score-panel">
-      <input type="text" class="score-name" data-idx="${i}" value="${esc(p.name)}">
-      <div class="flip-digit" data-idx="${i}">${p.score}</div>
-      <div class="score-btns">
-        <button class="btn outline sm poolMinusBtn" data-idx="${i}">−1</button>
-        <button class="btn gold sm poolPlusBtn" data-idx="${i}">+1</button>
-      </div>
-      <div style="display:flex;gap:6px;justify-content:center;margin-top:10px;">
-        <button class="btn outline sm poolWinnerBtn" data-idx="${i}">🏆 Winner</button>
-        ${poolGame.players.length>2? `<button class="icon-btn poolRemoveBtn" data-idx="${i}" title="Remove player"><svg viewBox="0 0 24 24"><path d="M6 7h12l-1 14H7L6 7zm3-3h6l1 2H8l1-2z"/></svg></button>`:''}
-      </div>
-    </div>
-  `).join('');
-}
-
-function refreshPoolScoreboard(){
-  const el = document.getElementById('poolScoreboard');
-  if(!el) return;
-  el.innerHTML = poolScoreboardHtml();
-  wirePoolScoreboard();
-}
-
-function wirePoolScoreboard(){
-  const bumpScore = (idx, delta) => {
-    poolGame.players[idx].score = Math.max(0, poolGame.players[idx].score + delta);
-    const el = document.querySelector(`.flip-digit[data-idx="${idx}"]`);
-    el.style.transition = 'transform .15s ease';
-    el.style.transform = 'rotateX(90deg)';
-    setTimeout(()=>{
-      el.textContent = poolGame.players[idx].score;
-      el.style.transform = 'rotateX(0deg)';
-    }, 150);
-  };
-  document.querySelectorAll('.poolPlusBtn').forEach(btn=>{ btn.onclick = ()=>bumpScore(Number(btn.dataset.idx), 1); });
-  document.querySelectorAll('.poolMinusBtn').forEach(btn=>{ btn.onclick = ()=>bumpScore(Number(btn.dataset.idx), -1); });
-  document.querySelectorAll('.score-name').forEach(input=>{
-    input.addEventListener('input', e=>{ poolGame.players[Number(input.dataset.idx)].name = e.target.value; });
-  });
-  document.querySelectorAll('.poolRemoveBtn').forEach(btn=>{
-    btn.onclick = ()=>{
-      if(poolGame.players.length<=2) return;
-      poolGame.players.splice(Number(btn.dataset.idx),1);
-      refreshPoolScoreboard();
-    };
-  });
-  document.querySelectorAll('.poolWinnerBtn').forEach(btn=>{
-    btn.onclick = ()=>declarePoolWinner(Number(btn.dataset.idx));
-  });
-}
-
-async function declarePoolWinner(idx){
-  if(!poolGamesSchemaReady){ toast('Run schema_v10.sql to enable the leaderboard'); return; }
-  const winner = poolGame.players[idx].name.trim() || `Player ${idx+1}`;
-  const { error } = await supabaseClient.from('pool_games').insert({
-    players: poolGame.players.map(p=>({ name: p.name.trim()||'Player', score: p.score })),
-    winner_name: winner, logged_by: currentUserEmail(),
-  });
-  if(error){ toast('Failed to save: '+error.message); return; }
-  await loadAllData();
-  showConfetti(`${winner} wins the table!`, '🏆');
-  poolGame.players.forEach(p=>{ p.score = 0; });
-  refreshPoolScoreboard();
-  renderPoolLeaderboard();
-}
-
-function renderPool(){
-  const view = document.getElementById('view');
-  view.className = 'view view-pool';
-  view.innerHTML = `
-    <div class="page-head">
-      <div><h1>Pool Room</h1><p>Rack 'em up — track everyone's score, crown whoever wins.</p></div>
-    </div>
-    <div class="pool-room">${poolTableSvg()}</div>
-    <div class="pool-scoreboard" id="poolScoreboard">${poolScoreboardHtml()}</div>
-    <div style="text-align:center;margin-top:18px;display:flex;gap:10px;justify-content:center;">
-      <button class="btn outline" id="poolAddPlayerBtn">+ Add Player</button>
-      <button class="btn outline" id="poolResetBtn">Reset Scores</button>
-    </div>
-    <div class="panel" style="margin-top:26px;max-width:480px;margin-left:auto;margin-right:auto;">
-      <div class="panel-head"><h3>🏆 Leaderboard</h3></div>
-      <div class="panel-body" id="poolLeaderboard"></div>
-    </div>
-  `;
-  wirePoolScoreboard();
-  document.getElementById('poolAddPlayerBtn').onclick = ()=>{
-    poolGame.players.push({ name:`Player ${poolGame.players.length+1}`, score:0 });
-    refreshPoolScoreboard();
-  };
-  document.getElementById('poolResetBtn').onclick = ()=>{
-    poolGame.players.forEach(p=>{ p.score = 0; });
-    refreshPoolScoreboard();
-  };
-  renderPoolLeaderboard();
+  view.querySelector('#st_signout').onclick = async ()=>{ await supabaseClient.auth.signOut(); };
+  view.querySelector('#st_export').onclick = exportData;
+  view.querySelector('#st_import').addEventListener('change', e=>{ importFromFile(e.target.files[0]); e.target.value=''; });
+  view.querySelector('#st_seed').onclick = loadSampleData;
+  view.querySelector('#st_wipe').onclick = wipeAllData;
+  if(typeof renderAssistantSettings === 'function') renderAssistantSettings(view.querySelector('#st_assistantPanel'));
 }
 
 /* ---------- Weekly Report ---------- */
@@ -3053,7 +2794,7 @@ function openWeeklyReportModal(){
   root.querySelector('#printReportBtn').onclick = ()=>{
     const ta = root.querySelector('#weeklyReportNotes');
     const notesDisplay = document.createElement('div');
-    notesDisplay.style.cssText = 'white-space:pre-wrap;font-size:12.5px;border:1px solid #ccc;border-radius:6px;padding:10px;min-height:80px;';
+    notesDisplay.style.cssText = 'white-space:pre-wrap;font-size:12.5px;border:1px solid var(--border);border-radius:6px;padding:10px;min-height:80px;';
     notesDisplay.textContent = ta.value || '(none)';
     ta.style.display = 'none';
     ta.insertAdjacentElement('afterend', notesDisplay);
@@ -3381,205 +3122,6 @@ function openConvertLeadModal(lead){
   };
 }
 
-/* ---------- Buyer Criteria ---------- */
-function moneyRangeLabel(min, max){
-  if(min==null && max==null) return null;
-  if(min!=null && max!=null) return `${fullMoney(min)} – ${fullMoney(max)}`;
-  if(min!=null) return `${fullMoney(min)}+`;
-  return `Up to ${fullMoney(max)}`;
-}
-
-function matchingLeadsForProfile(profile){
-  return state.leads.filter(l=>{
-    if(!l.signalType || !l.signalType.includes('Sell')) return false;
-    if(profile.industries && profile.industries.length && !profile.industries.includes(l.propertyTypeGuess)) return false;
-    if(profile.locations && profile.locations.trim()){
-      const targets = profile.locations.toLowerCase().split(',').map(s=>s.trim()).filter(Boolean);
-      const leadLoc = (l.locationText||'').toLowerCase();
-      if(targets.length && !targets.some(t=> leadLoc.includes(t) || (leadLoc && t.includes(leadLoc)))) return false;
-    }
-    return true;
-  }).sort((a,b)=> new Date(b.createdAt)-new Date(a.createdAt));
-}
-
-const BUYER_STATUS_BADGE_CLASS = { Active:'hot', Paused:'warm', Closed:'dead' };
-
-function renderBuyers(){
-  const view = document.getElementById('view');
-  view.className = 'view';
-  if(!buyerProfilesSchemaReady){
-    view.innerHTML = `<div class="page-head"><div><h1>Buyer Criteria</h1></div></div>
-      <div class="panel"><div class="panel-body"><div class="empty">Run <code>schema_v13.sql</code> in your Supabase project's SQL editor to enable Buyer Criteria, then reload.</div></div></div>`;
-    return;
-  }
-  view.innerHTML = `
-    <div class="page-head">
-      <div><h1>Buyer Criteria</h1><p>Buy-box profiles for clients looking to acquire a business — matched against Sell signals in the Lead Finder</p></div>
-      <button class="btn gold" id="addBuyerBtn">+ Add Buyer Profile</button>
-    </div>
-    <div id="buyerProfilesBody"></div>
-  `;
-  document.getElementById('addBuyerBtn').onclick = ()=>openBuyerProfileModal();
-  renderBuyerProfilesList();
-}
-
-function buyerProfileCardHtml(b){
-  const contact = b.contactId ? contactById(b.contactId) : null;
-  const matches = matchingLeadsForProfile(b);
-  const priceLabel = moneyRangeLabel(b.minPrice, b.maxPrice);
-  const revenueLabel = moneyRangeLabel(b.minRevenue, b.maxRevenue);
-  const cashFlowLabel = moneyRangeLabel(b.minCashFlow, b.maxCashFlow);
-  return `
-    <div class="panel" style="margin-bottom:14px;" data-id="${b.id}">
-      <div class="panel-head">
-        <div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <h3 style="margin:0;">${esc(b.label)}</h3>
-            <span class="badge ${BUYER_STATUS_BADGE_CLASS[b.status]||'dead'}">${esc(b.status)}</span>
-          </div>
-          <div class="cell-sub" style="margin-top:4px;">${contact? `Buyer: ${esc(contact.name)}${contact.phone?' · '+esc(contact.phone):''}` : 'No contact linked yet'}</div>
-        </div>
-        <div class="actions-cell">
-          <button class="icon-btn editBuyerBtn" title="Edit"><svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg></button>
-          <button class="icon-btn delBuyerBtn" title="Delete"><svg viewBox="0 0 24 24"><path d="M6 7h12l-1 14H7L6 7zm3-3h6l1 2H8l1-2z"/></svg></button>
-        </div>
-      </div>
-      <div class="panel-body">
-        <div class="view-detail-grid" style="margin-bottom:${b.notes?12:0}px;">
-          <div><div class="ik">Industries</div><div class="iv">${b.industries&&b.industries.length? esc(b.industries.join(', ')) : 'Any'}</div></div>
-          <div><div class="ik">Locations</div><div class="iv">${esc(b.locations||'Anywhere in WI')}</div></div>
-          <div><div class="ik">Price</div><div class="iv">${priceLabel? esc(priceLabel) : '—'}</div></div>
-          <div><div class="ik">Revenue</div><div class="iv">${revenueLabel? esc(revenueLabel) : '—'}</div></div>
-          <div><div class="ik">Cash Flow / SDE</div><div class="iv">${cashFlowLabel? esc(cashFlowLabel) : '—'}</div></div>
-          <div><div class="ik">Real Estate</div><div class="iv">${esc(b.realEstatePreference)}</div></div>
-        </div>
-        ${b.notes? `<p class="cell-sub" style="margin:0 0 12px;">${esc(b.notes)}</p>` : ''}
-        <button class="btn outline sm viewMatchesBtn">View ${matches.length} Matching Lead${matches.length===1?'':'s'}</button>
-        <div class="buyer-matches" style="display:none;margin-top:12px;"></div>
-      </div>
-    </div>
-  `;
-}
-
-function renderBuyerProfilesList(){
-  const body = document.getElementById('buyerProfilesBody');
-  if(!body) return;
-  const list = state.buyerProfiles;
-  body.innerHTML = list.length ? list.map(buyerProfileCardHtml).join('') :
-    `<div class="panel"><div class="panel-body"><div class="empty">No buyer profiles yet. Add one to start matching against Sell signals in the Lead Finder.</div></div></div>`;
-  body.querySelectorAll('.panel[data-id]').forEach(card=>{
-    const id = card.dataset.id;
-    const profile = state.buyerProfiles.find(b=>b.id===id);
-    card.querySelector('.editBuyerBtn').onclick = ()=>openBuyerProfileModal(profile);
-    card.querySelector('.delBuyerBtn').onclick = async ()=>{
-      if(confirm('Delete this buyer profile?')){
-        const { error } = await supabaseClient.from('buyer_profiles').delete().eq('id', id);
-        if(error){ toast('Delete failed: '+error.message); return; }
-        await loadAllData();
-        toast('Buyer profile deleted');
-        renderBuyers();
-      }
-    };
-    const matchesBox = card.querySelector('.buyer-matches');
-    const viewBtn = card.querySelector('.viewMatchesBtn');
-    viewBtn.onclick = ()=>{
-      const showing = matchesBox.style.display !== 'none';
-      if(showing){ matchesBox.style.display = 'none'; return; }
-      const matches = matchingLeadsForProfile(profile);
-      matchesBox.innerHTML = matches.length
-        ? `<div class="lead-cards">${matches.map(leadCardHtml).join('')}</div>`
-        : `<div class="empty">No leads currently match this buy-box. Matching is best-effort — based on signal type, industry guess, and location text from what the Lead Finder has found.</div>`;
-      matchesBox.style.display = '';
-      if(matches.length) wireLeadCards(matchesBox, renderBuyers);
-    };
-  });
-}
-
-function openBuyerProfileModal(profile){
-  const isEdit = !!profile;
-  const b = profile || { contactId:null, label:'', industries:[], minPrice:'', maxPrice:'', minRevenue:'', maxRevenue:'', minCashFlow:'', maxCashFlow:'', locations:'', realEstatePreference:'Any', status:'Active', notes:'' };
-  const html = `
-    <div class="modal-overlay">
-      <div class="modal" style="width:620px;">
-        <div class="modal-head"><h3>${isEdit?'Edit Buyer Profile':'Add Buyer Profile'}</h3><button class="modal-close">&times;</button></div>
-        <div class="modal-body">
-          <p class="cell-sub" style="margin-top:0;">Matching against leads is best-effort (signal type, industry guess, and location text) — the Lead Finder doesn't have structured financials, so always verify a match's numbers yourself before pitching it.</p>
-          <div class="form-grid">
-            <label class="full">Label<input type="text" id="bp_label" value="${esc(b.label)}" placeholder="e.g. John Smith — Hospitality Acquisition"></label>
-            <label>Linked Contact<select id="bp_contact"><option value="">— None —</option>${state.contacts.map(c=>`<option value="${c.id}" ${c.id===b.contactId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label>
-            <label>Status<select id="bp_status">${BUYER_PROFILE_STATUSES.map(s=>`<option ${s===b.status?'selected':''}>${s}</option>`).join('')}</select></label>
-            <label class="full">Industries (ctrl/cmd-click to select multiple, or none for any)
-              <select id="bp_industries" multiple size="5">${PROPERTY_TYPES.map(t=>`<option value="${esc(t)}" ${(b.industries||[]).includes(t)?'selected':''}>${esc(t)}</option>`).join('')}</select>
-            </label>
-            <label class="full">Target Locations<input type="text" id="bp_locations" value="${esc(b.locations)}" placeholder="e.g. Milwaukee, Waukesha, Appleton — comma separated, blank = anywhere in WI"></label>
-            <label>Min Price<input type="number" id="bp_minprice" value="${b.minPrice??''}" placeholder="250000"></label>
-            <label>Max Price<input type="number" id="bp_maxprice" value="${b.maxPrice??''}" placeholder="2000000"></label>
-            <label>Min Annual Revenue<input type="number" id="bp_minrev" value="${b.minRevenue??''}" placeholder="500000"></label>
-            <label>Max Annual Revenue<input type="number" id="bp_maxrev" value="${b.maxRevenue??''}" placeholder="5000000"></label>
-            <label>Min Cash Flow / SDE<input type="number" id="bp_mincf" value="${b.minCashFlow??''}" placeholder="100000"></label>
-            <label>Max Cash Flow / SDE<input type="number" id="bp_maxcf" value="${b.maxCashFlow??''}" placeholder="800000"></label>
-            <label>Real Estate<select id="bp_re">${REAL_ESTATE_PREFERENCES.map(s=>`<option ${s===b.realEstatePreference?'selected':''}>${s}</option>`).join('')}</select></label>
-            <label class="full">Notes<textarea id="bp_notes" placeholder="Anything else about what they're looking for…">${esc(b.notes)}</textarea></label>
-          </div>
-        </div>
-        <div class="modal-foot">
-          ${isEdit? '<button class="btn danger" id="deleteBuyerBtn" style="margin-right:auto;">Delete</button>':''}
-          <button class="btn outline" id="cancelBtn">Cancel</button>
-          <button class="btn gold" id="saveBuyerBtn">${isEdit?'Save Changes':'Add Buyer Profile'}</button>
-        </div>
-      </div>
-    </div>`;
-  const root = document.getElementById('modalRoot');
-  root.innerHTML = html;
-  const close = ()=>root.innerHTML='';
-  root.querySelector('.modal-close').onclick = close;
-  root.querySelector('#cancelBtn').onclick = close;
-  root.querySelector('.modal-overlay').addEventListener('click', e=>{ if(e.target.classList.contains('modal-overlay')) close(); });
-  if(isEdit){
-    root.querySelector('#deleteBuyerBtn').onclick = async ()=>{
-      if(confirm('Delete this buyer profile?')){
-        const { error } = await supabaseClient.from('buyer_profiles').delete().eq('id', b.id);
-        if(error){ toast('Delete failed: '+error.message); return; }
-        await loadAllData(); toast('Buyer profile deleted'); close(); renderBuyers();
-      }
-    };
-  }
-  root.querySelector('#saveBuyerBtn').onclick = async ()=>{
-    const label = document.getElementById('bp_label').value.trim();
-    if(!label){ toast('Label is required'); return; }
-    const industries = Array.from(document.getElementById('bp_industries').selectedOptions).map(o=>o.value);
-    const data = {
-      label,
-      contactId: document.getElementById('bp_contact').value || null,
-      status: document.getElementById('bp_status').value,
-      industries,
-      locations: document.getElementById('bp_locations').value.trim(),
-      minPrice: document.getElementById('bp_minprice').value,
-      maxPrice: document.getElementById('bp_maxprice').value,
-      minRevenue: document.getElementById('bp_minrev').value,
-      maxRevenue: document.getElementById('bp_maxrev').value,
-      minCashFlow: document.getElementById('bp_mincf').value,
-      maxCashFlow: document.getElementById('bp_maxcf').value,
-      realEstatePreference: document.getElementById('bp_re').value,
-      notes: document.getElementById('bp_notes').value.trim(),
-    };
-    const btn = document.getElementById('saveBuyerBtn');
-    btn.disabled = true;
-    if(isEdit){
-      const { error } = await supabaseClient.from('buyer_profiles').update(buyerProfileToRow({ ...b, ...data })).eq('id', b.id);
-      if(error){ toast('Save failed: '+error.message); btn.disabled=false; return; }
-      toast('Buyer profile updated');
-    } else {
-      const row = buyerProfileToRow({ ...data, ownerEmail: currentUserEmail() });
-      const { error } = await supabaseClient.from('buyer_profiles').insert(row);
-      if(error){ toast('Save failed: '+error.message); btn.disabled=false; return; }
-      toast('Buyer profile added');
-    }
-    await loadAllData();
-    close();
-    if(document.getElementById('buyerProfilesBody')) renderBuyers();
-  };
-}
 
 /* ---------- Search ---------- */
 document.getElementById('globalSearch').addEventListener('input', e=>{
@@ -3588,7 +3130,7 @@ document.getElementById('globalSearch').addEventListener('input', e=>{
 });
 
 /* ---------- Export / Import (JSON) / Seed / Wipe ---------- */
-document.getElementById('exportBtn').onclick = ()=>{
+function exportData(){
   const blob = new Blob([JSON.stringify(state, null, 2)], {type:'application/json'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -3628,8 +3170,7 @@ async function importJsonBackup(data){
   }
 }
 
-document.getElementById('importInput').addEventListener('change', e=>{
-  const file = e.target.files[0];
+function importFromFile(file){
   if(!file) return;
   const reader = new FileReader();
   reader.onload = async () => {
@@ -3644,26 +3185,26 @@ document.getElementById('importInput').addEventListener('change', e=>{
     }catch(err){ toast('Import failed: ' + err.message); }
   };
   reader.readAsText(file);
-  e.target.value = '';
-});
+}
 
-document.getElementById('wipeBtn').onclick = async ()=>{
-  if(confirm('This will permanently delete all contacts, deals, calls, and activity for your WHOLE TEAM. Continue?')){
+async function wipeAllData(){
+  const typed = prompt('This permanently deletes every contact, deal, call and activity for the whole team. Export a backup first.\n\nType DELETE to confirm.');
+  if(typed === 'DELETE'){
     await supabaseClient.from('calls').delete().not('id','is',null);
     await supabaseClient.from('activities').delete().not('id','is',null);
     await supabaseClient.from('deals').delete().not('id','is',null);
     await supabaseClient.from('contacts').delete().not('id','is',null);
     await loadAllData();
     toast('All data cleared'); navigate();
-  }
-};
+  } else if(typed !== null){ toast('Nothing deleted — the confirmation didn\'t match.'); }
+}
 
-document.getElementById('seedBtn').onclick = async ()=>{
+async function loadSampleData(){
   if(state.contacts.length && !confirm('This adds sample contacts and deals to your shared workspace. Continue?')) return;
   await seedSampleData();
   await loadAllData();
   toast('Sample data loaded'); navigate();
-};
+}
 
 async function seedSampleData(){
   const names = [
@@ -3732,6 +3273,10 @@ function renderAuthScreen(mode){
     const errEl = document.getElementById('authError');
     errEl.classList.remove('show');
     if(!email || !password){ errEl.textContent = 'Enter your email and password.'; errEl.classList.add('show'); return; }
+    if(mode==='signup' && !email.toLowerCase().endsWith('@' + TEAM_EMAIL_DOMAIN)){
+      errEl.textContent = `Accounts are for the team only — sign up with your @${TEAM_EMAIL_DOMAIN} email, or ask an admin to add you.`;
+      errEl.classList.add('show'); return;
+    }
     const btn = document.getElementById('authSubmitBtn');
     btn.disabled = true; btn.textContent = mode==='signup' ? 'Creating…' : 'Signing in…';
     const { error } = mode==='signup'
