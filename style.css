@@ -70,7 +70,7 @@ svg{width:18px;height:18px;fill:currentColor;flex-shrink:0;}
   padding:18px 12px;position:sticky;top:0;height:100vh;overflow-y:auto;
 }
 .brand{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:4px 6px 20px;}
-.brand-logo-plate{background:#e7ebef;border-radius:8px;padding:10px 12px;width:100%;}
+.brand-logo-plate{background:transparent;padding:6px 4px 2px;width:100%;}
 .brand-logo-plate img{width:100%;height:auto;display:block;}
 .brand-suffix{color:var(--text-faint);font-size:12px;font-weight:600;padding-left:2px;}
 
@@ -392,7 +392,7 @@ textarea{width:100%;resize:vertical;min-height:70px;line-height:1.5;}
 .auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);padding:20px;}
 .auth-card{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:32px;width:380px;max-width:100%;box-shadow:0 24px 70px rgba(0,0,0,.45);}
 .auth-brand{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin-bottom:22px;}
-.auth-logo-wrap{background:#e7ebef;border-radius:8px;padding:10px 12px;}
+.auth-logo-wrap{background:transparent;padding:4px 0;}
 .auth-logo{width:180px;max-width:100%;height:auto;display:block;}
 .auth-card h2{margin:0 0 4px;font-size:18px;font-weight:600;}
 .auth-card p{margin:0 0 20px;color:var(--text-dim);font-size:13.5px;}
