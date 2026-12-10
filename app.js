@@ -7,7 +7,7 @@ const TEAM_EMAIL_DOMAIN = 'naipfefferle.com';
 function currentUserEmail(){ return (currentUser && currentUser.email) || ''; }
 function currentUserId(){ return currentUser && currentUser.id; }
 
-let state = { contacts:[], deals:[], calls:[], activities:[], listings:[], listingInterests:[], todos:[], goals:[], marketComps:[], meetings:[], leads:[] };
+let state = { profiles:[], projects:[], collabTasks:[], collabUpdates:[], contacts:[], deals:[], calls:[], activities:[], listings:[], listingInterests:[], todos:[], goals:[], marketComps:[], meetings:[], leads:[] };
 
 /* ---------- row <-> app object mappers ---------- */
 function contactFromRow(r){
@@ -27,20 +27,23 @@ function listingFromRow(r){
     status:r.status||'Active', price:r.price||0, squareFeet:r.square_feet||0, pricePerSf:r.price_per_sf||0,
     commissionPct:r.commission_pct||0, expirationDate:r.expiration_date||'', ownerContactId:r.owner_contact_id||null,
     clientContactId:r.client_contact_id||null, brokerEmails:r.broker_emails||[],
-    notes:r.notes||'', ownerEmail:r.owner_email||'', createdAt:r.created_at, updatedAt:r.updated_at };
+    notes:r.notes||'', ownerEmail:r.owner_email||'', createdAt:r.created_at, updatedAt:r.updated_at,
+    listingUrl:r.listing_url||'', brochureUrl:r.brochure_url||'', brochurePath:r.brochure_path||'', brochureName:r.brochure_name||'' };
 }
 function listingToRow(l){
   return { address:l.address, listing_type:l.listingType||'Lease', property_type:l.propertyType||null,
     status:l.status||'Active', price:l.price||0, square_feet:l.squareFeet||0, price_per_sf:l.pricePerSf||0,
     commission_pct:l.commissionPct||0, expiration_date:l.expirationDate||null, owner_contact_id:l.ownerContactId||null,
     client_contact_id:l.clientContactId||null, broker_emails:l.brokerEmails||[],
-    notes:l.notes||null, owner_email:l.ownerEmail||null };
+    notes:l.notes||null, owner_email:l.ownerEmail||null,
+    ...(v15Ready ? { listing_url:l.listingUrl||null, brochure_url:l.brochureUrl||null, brochure_path:l.brochurePath||null, brochure_name:l.brochureName||null } : {}) };
 }
 function listingInterestFromRow(r){
   return { id:r.id, listingId:r.listing_id, contactId:r.contact_id, notes:r.notes||'', createdAt:r.created_at };
 }
 function todoFromRow(r){
-  return { id:r.id, userId:r.user_id, title:r.title, dueDate:r.due_date||'', done:!!r.done, createdAt:r.created_at };
+  return { id:r.id, userId:r.user_id, title:r.title, dueDate:r.due_date||'', done:!!r.done, createdAt:r.created_at,
+    priority:r.priority||'Normal', notes:r.notes||'', contactId:r.contact_id||null, dealId:r.deal_id||null, completedAt:r.completed_at||null };
 }
 function goalFromRow(r){
   return { id:r.id, label:r.label, metric:r.metric||'Custom', period:r.period||'Weekly', target:r.target||0,
@@ -64,11 +67,16 @@ function marketCompToRow(c){
 }
 function meetingFromRow(r){
   return { id:r.id, title:r.title, meetingDate:r.meeting_date||'', meetingTime:r.meeting_time||'',
-    notes:r.notes||'', ownerEmail:r.owner_email||'', createdAt:r.created_at };
+    notes:r.notes||'', ownerEmail:(r.owner_email||'').toLowerCase(), createdAt:r.created_at,
+    endTime:r.end_time||'', location:r.location||'', meetingType:r.meeting_type||'Meeting',
+    contactId:r.contact_id||null, outlookEventId:r.outlook_event_id||null };
 }
 function meetingToRow(m){
-  return { title:m.title, meeting_date:m.meetingDate||null, meeting_time:m.meetingTime||null,
-    notes:m.notes||null, owner_email:m.ownerEmail||null };
+  const row = { title:m.title, meeting_date:m.meetingDate||null, meeting_time:m.meetingTime||null,
+    notes:m.notes||null, owner_email:(m.ownerEmail||'').toLowerCase()||null };
+  if(v15Ready){ Object.assign(row, { end_time:m.endTime||null, location:m.location||null, meeting_type:m.meetingType||'Meeting',
+    contact_id:m.contactId||null, outlook_event_id:m.outlookEventId||null }); }
+  return row;
 }
 function leadFromRow(r){
   return { id:r.id, source:r.source||'Manual', sourceUrl:r.source_url||'', title:r.title||'', snippet:r.snippet||'',
@@ -145,7 +153,8 @@ function money(n){
   return '$' + n.toFixed(0);
 }
 function fullMoney(n){ n=Number(n)||0; return '$' + n.toLocaleString('en-US',{maximumFractionDigits:0}); }
-function fmtDate(d){ if(!d) return '—'; const dt = new Date(d); if(isNaN(dt)) return d; return dt.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}); }
+function parseDay(d){ return (typeof d==='string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) ? new Date(d+'T00:00:00') : new Date(d); }
+function fmtDate(d){ if(!d) return '—'; const dt = parseDay(d); if(isNaN(dt)) return d; return dt.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}); }
 function fmtDateTime(d){ const dt=new Date(d); return dt.toLocaleDateString('en-US',{month:'short',day:'numeric'}) + ' · ' + dt.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}); }
 function timeAgo(d){
   const s = Math.floor((Date.now()-new Date(d).getTime())/1000);
@@ -157,7 +166,11 @@ function timeAgo(d){
 function initials(name){
   return (name||'?').split(' ').filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join('');
 }
-function ownerLabel(email){ return email ? email.split('@')[0] : 'Unassigned'; }
+function ownerLabel(email){
+  if(!email) return 'Unassigned';
+  const p = (state.profiles||[]).find(x=>(x.email||'').toLowerCase()===String(email).toLowerCase());
+  return (p && p.display_name) ? p.display_name.split(' ')[0] : email.split('@')[0];
+}
 function knownStaffEmails(){
   const set = new Set();
   state.contacts.forEach(c=>c.ownerEmail && set.add(c.ownerEmail));
@@ -174,12 +187,12 @@ function isToday(d){
 }
 function isPastOrToday(d){
   if(!d) return false;
-  const a = new Date(d); a.setHours(23,59,59,999);
+  const a = parseDay(d); a.setHours(23,59,59,999);
   return a.getTime() <= new Date().setHours(23,59,59,999);
 }
 function daysUntil(d){
   if(!d) return null;
-  const target = new Date(d); target.setHours(0,0,0,0);
+  const target = parseDay(d); target.setHours(0,0,0,0);
   const now = new Date(); now.setHours(0,0,0,0);
   return Math.round((target - now) / 86400000);
 }
@@ -345,10 +358,29 @@ async function loadAllData(){
   state.meetings = meetingsSchemaReady ? (meetingsRes.data||[]).map(meetingFromRow) : [];
 
 
+  const profilesRes = await supabaseClient.from('user_profiles').select('*');
+  v15Ready = !profilesRes.error;
+  state.profiles = v15Ready ? (profilesRes.data||[]) : [];
+  if(v15Ready){
+    const [pr, ct, cu] = await Promise.all([
+      supabaseClient.from('projects').select('*').order('updated_at',{ascending:false}),
+      supabaseClient.from('collab_tasks').select('*').order('created_at',{ascending:true}),
+      supabaseClient.from('collab_updates').select('*').order('created_at',{ascending:false}).limit(1000),
+    ]);
+    state.projects = pr.error ? [] : (pr.data||[]);
+    state.collabTasks = ct.error ? [] : (ct.data||[]);
+    state.collabUpdates = cu.error ? [] : (cu.data||[]);
+  }
+
   const leadsRes = await supabaseClient.from('leads').select('*').order('created_at',{ascending:false});
   leadsSchemaReady = !leadsRes.error;
   state.leads = leadsSchemaReady ? (leadsRes.data||[]).map(leadFromRow) : [];
 
+  const navCount = document.getElementById('navTodoCount');
+  if(navCount){
+    const due = state.todos.filter(t=>!t.done && t.userId===currentUserId() && t.dueDate && daysUntil(t.dueDate)<=0).length;
+    navCount.textContent = due ? String(due) : '';
+  }
   return true;
 }
 let todosGoalsSchemaReady = true;
@@ -356,6 +388,7 @@ let marketCompsSchemaReady = true;
 let listingsSchemaReady = true;
 let meetingsSchemaReady = true;
 let leadsSchemaReady = true;
+let v15Ready = false;   // schema_v15: calendars, profiles, listing links & brochures
 
 async function logActivity(type, description, contactId, dealId){
   const { error } = await supabaseClient.from('activities').insert({
@@ -381,6 +414,10 @@ function subscribeRealtime(){
     .on('postgres_changes', { event:'*', schema:'public', table:'market_comps' }, onRemoteChange)
     .on('postgres_changes', { event:'*', schema:'public', table:'meetings' }, onRemoteChange)
     .on('postgres_changes', { event:'*', schema:'public', table:'leads' }, onRemoteChange)
+    .on('postgres_changes', { event:'*', schema:'public', table:'user_profiles' }, onRemoteChange)
+    .on('postgres_changes', { event:'*', schema:'public', table:'projects' }, onRemoteChange)
+    .on('postgres_changes', { event:'*', schema:'public', table:'collab_tasks' }, onRemoteChange)
+    .on('postgres_changes', { event:'*', schema:'public', table:'collab_updates' }, onRemoteChange)
     .subscribe();
 }
 function onRemoteChange(){
@@ -388,6 +425,7 @@ function onRemoteChange(){
   realtimeDebounce = setTimeout(async ()=>{
     if(document.querySelector('.modal-overlay')) return; // don't yank the view out from under an open form
     await loadAllData();
+    if((location.hash||'').slice(1)==='assistant') return; // keep an Assistant conversation (and its approval cards) on screen
     navigate();
   }, 350);
 }
@@ -563,7 +601,7 @@ function meetingRowHtml(m){
       <div class="row-sub">${fmtDate(m.meetingDate)}${timeLabel? ' · '+esc(timeLabel):''}${m.notes? ' — '+esc(m.notes):''}</div>
     </div>
     <span class="owner-tag"><span class="owner-dot">${esc(initials(ownerLabel(m.ownerEmail)))}</span>${esc(ownerLabel(m.ownerEmail))}</span>
-    <button class="icon-btn meetingDelBtn" title="Delete" style="margin-left:8px;"><svg viewBox="0 0 24 24"><path d="M6 7h12l-1 14H7L6 7zm3-3h6l1 2H8l1-2z"/></svg></button>
+    ${(m.ownerEmail||'')===currentUserEmail().toLowerCase() ? `<button class="icon-btn meetingDelBtn" title="Delete" style="margin-left:8px;"><svg viewBox="0 0 24 24"><path d="M6 7h12l-1 14H7L6 7zm3-3h6l1 2H8l1-2z"/></svg></button>` : `<span class="cell-sub" style="margin-left:8px;width:30px;text-align:center;" title="Only ${esc(ownerLabel(m.ownerEmail))} can change this">🔒</span>`}
   </div>`;
 }
 
@@ -581,7 +619,7 @@ function renderDashboard(){
   const dueContacts = state.contacts.filter(c=>c.status!=='Client' && c.status!=='Dead' && c.nextFollowUp && isPastOrToday(c.nextFollowUp))
     .sort((a,b)=>new Date(a.nextFollowUp)-new Date(b.nextFollowUp)).slice(0,6);
 
-  const myTodos = state.todos.filter(t=>!t.done);
+  const myTodos = state.todos.filter(t=>!t.done && t.userId===currentUserId());
   const myCallbacks = state.contacts.filter(c=>c.ownerEmail===currentUserEmail() && c.nextFollowUp && daysUntil(c.nextFollowUp)<=3);
   const myExpiring = state.listings.filter(l=>(l.ownerEmail===currentUserEmail()||(l.brokerEmails||[]).includes(currentUserEmail())) && l.expirationDate && daysUntil(l.expirationDate)<=14);
   const todoItems = [
@@ -606,7 +644,7 @@ function renderDashboard(){
       </div>
     </div>
     <div class="panel" style="margin-bottom:20px;">
-      <div class="panel-head"><h3>My To-Do</h3><span class="cell-sub">${myTodos.length} task${myTodos.length===1?'':'s'} · ${todoItems.length-myTodos.length} reminder${(todoItems.length-myTodos.length)===1?'':'s'}</span></div>
+      <div class="panel-head"><h3>My to-do</h3><div style="display:flex;gap:10px;align-items:center;"><span class="cell-sub">${myTodos.length} task${myTodos.length===1?'':'s'} · ${todoItems.length-myTodos.length} reminder${(todoItems.length-myTodos.length)===1?'':'s'}</span><a href="#todos" class="btn sm outline">Open to-do list</a></div></div>
       <div class="panel-body">
         ${!todosGoalsSchemaReady ? `<div class="empty">Run <code>schema_v5.sql</code> to enable your personal to-do list.</div>` : `
         <div id="myTodoList" class="todo-list">
@@ -620,7 +658,7 @@ function renderDashboard(){
       </div>
     </div>
     <div class="panel" style="margin-bottom:20px;">
-      <div class="panel-head"><h3>This Week's Meetings</h3><span class="cell-sub">Keep each other accountable</span></div>
+      <div class="panel-head"><h3>This week's meetings</h3><a href="#calendar" class="btn sm outline">Open calendar</a></div>
       <div class="panel-body">
         ${!meetingsSchemaReady ? `<div class="empty">Run <code>schema_v7.sql</code> to enable meetings.</div>` : `
         <div id="meetingsList" class="row-list">
@@ -716,7 +754,8 @@ function renderDashboard(){
   if(meetingsSchemaReady){
     document.querySelectorAll('#meetingsList .row-item').forEach(row=>{
       const id = row.dataset.id;
-      row.querySelector('.meetingDelBtn').onclick = async ()=>{
+      const del = row.querySelector('.meetingDelBtn'); if(!del) return;
+      del.onclick = async ()=>{
         const { error } = await supabaseClient.from('meetings').delete().eq('id', id);
         if(error){ toast('Failed: '+error.message); return; }
         await loadAllData();
@@ -745,6 +784,33 @@ function renderDashboard(){
   }
 
   document.getElementById('weeklyReportBtn').onclick = openWeeklyReportModal;
+}
+
+/* ---------- Listing links & brochures ---------- */
+const BROCHURE_BUCKET = 'listing-brochures';
+function normalizeUrl(u){ u = (u||'').trim(); if(!u) return ''; return /^https?:\/\//i.test(u) ? u : 'https://' + u; }
+function safeHref(u){ return /^https?:\/\//i.test(u||'') ? u : '#'; }
+async function uploadBrochure(file, listingKey){
+  const clean = file.name.replace(/[^A-Za-z0-9._ -]/g,'').replace(/\s+/g,'-') || 'brochure.pdf';
+  const path = `${listingKey}/${Date.now()}-${clean}`;
+  const { error } = await supabaseClient.storage.from(BROCHURE_BUCKET).upload(path, file, { contentType:'application/pdf', upsert:false });
+  if(error) throw new Error(error.message);
+  const { data } = supabaseClient.storage.from(BROCHURE_BUCKET).getPublicUrl(path);
+  return { brochureUrl: data.publicUrl, brochurePath: path, brochureName: file.name };
+}
+function brochureDownloadUrl(l){
+  if(!l.brochureUrl) return '';
+  // Supabase Storage sends the file as a download when ?download= is added.
+  return l.brochurePath ? `${l.brochureUrl}?download=${encodeURIComponent(l.brochureName||'brochure.pdf')}` : l.brochureUrl;
+}
+function listingMarketingHtml(l){
+  const parts = [];
+  if(l.listingUrl) parts.push(`<a class="mk-link" href="${esc(safeHref(l.listingUrl))}" target="_blank" rel="noopener" title="${esc(l.listingUrl)}">Listing</a>`);
+  if(l.brochureUrl){
+    parts.push(`<a class="mk-link" href="${esc(safeHref(l.brochureUrl))}" target="_blank" rel="noopener" title="Open to view or print">Brochure</a>`);
+    if(l.brochurePath) parts.push(`<a class="mk-icon" href="${esc(safeHref(brochureDownloadUrl(l)))}" title="Download brochure" aria-label="Download brochure"><svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zm7-18-5.5 5.5 1.4 1.4L11 5.8V16h2V5.8l3.1 3.1 1.4-1.4L12 2z" transform="rotate(180 12 11)"/></svg></a>`);
+  }
+  return parts.length ? `<div class="mk-cell">${parts.join('')}</div>` : '<span class="cell-sub">—</span>';
 }
 
 /* ---------- Prospects ---------- */
@@ -1680,7 +1746,7 @@ function renderListings(){
     </div>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Address</th><th>Type</th><th>Property Type</th><th>Price</th><th>SF</th><th>$/SF</th><th>Expires</th><th>Status</th><th>Broker(s)</th><th>Added by</th><th></th></tr></thead>
+        <thead><tr><th>Address</th><th>Type</th><th>Property Type</th><th>Price</th><th>SF</th><th>$/SF</th><th>Expires</th><th>Status</th><th>Marketing</th><th>Broker(s)</th><th>Added by</th><th></th></tr></thead>
         <tbody id="listingsBody"></tbody>
       </table>
     </div>
@@ -1704,7 +1770,7 @@ function renderListingsTable(){
     return true;
   }).sort((a,b)=> new Date(b.createdAt) - new Date(a.createdAt));
 
-  if(!list.length){ body.innerHTML = `<tr><td colspan="11"><div class="empty">No listings yet. Add your first active listing.</div></td></tr>`; return; }
+  if(!list.length){ body.innerHTML = `<tr><td colspan="12"><div class="empty">No listings yet. Add your first active listing.</div></td></tr>`; return; }
 
   const statusCls = { 'Active':'client', 'Under Contract':'warm', 'Expired':'dead', 'Withdrawn':'dead', 'Off Market':'cold' };
   body.innerHTML = list.map(l=>`
@@ -1717,6 +1783,7 @@ function renderListingsTable(){
       <td>${fmtPerSf(l.pricePerSf)}</td>
       <td>${l.expirationDate? fmtDate(l.expirationDate):'—'}</td>
       <td><span class="badge ${statusCls[l.status]||'dead'}">${esc(l.status)}</span></td>
+      <td>${listingMarketingHtml(l)}</td>
       <td>${(l.brokerEmails&&l.brokerEmails.length)? esc(l.brokerEmails.map(ownerLabel).join(', ')) : '<span class="cell-sub">Unassigned</span>'}</td>
       <td><span class="owner-tag" title="${esc(l.ownerEmail||'Unassigned')}"><span class="owner-dot">${esc(initials(ownerLabel(l.ownerEmail)))}</span>${esc(ownerLabel(l.ownerEmail))}</span></td>
       <td>
@@ -1786,7 +1853,9 @@ function openListingModal(listing, prefillOwnerContactId){
     status:l.status||'Active', expirationDate:l.expirationDate||'', price:l.price||'', squareFeet:l.squareFeet||'',
     pricePerSf:l.pricePerSf||'', commissionPct:l.commissionPct||'', ownerContactId:l.ownerContactId||'',
     clientContactId:l.clientContactId||'', notes:l.notes||'', brokerEmails:[...(l.brokerEmails||[])],
+    listingUrl:l.listingUrl||'', brochureUrl:l.brochureUrl||'', brochurePath:l.brochurePath||'', brochureName:l.brochureName||'',
   };
+  let brochureFile = null;
   let knownBrokers = knownStaffEmails();
   fs.brokerEmails.forEach(e=>{ if(!knownBrokers.includes(e)) knownBrokers.push(e); });
   const contactOptions = (selectedId) => state.contacts.map(c=>`<option value="${c.id}" ${c.id===selectedId?'selected':''}>${esc(c.name)}</option>`).join('');
@@ -1813,7 +1882,27 @@ function openListingModal(listing, prefillOwnerContactId){
         <label class="full">Client — who we represent<select id="l_client"><option value="">— None —</option>${contactOptions(fs.clientContactId)}</select>
           <span class="cell-sub" id="clientInfo" style="margin-top:4px;">${contactMiniInfo(fs.clientContactId)}</span></label>
       </div>
+      ${v15Ready ? `
+      <div class="marketing-box">
+        <h4>Marketing</h4>
+        <label>Listing link<input type="url" id="l_url" value="${esc(fs.listingUrl)}" placeholder="https://www.loopnet.com/Listing/…"></label>
+        <div class="brochure-field">
+          <span class="bf-label">Brochure (PDF)</span>
+          <div id="brochureCurrent">${brochureCurrentHtml()}</div>
+          <div class="bf-actions">
+            <label class="btn outline sm" for="l_brochure">${fs.brochureUrl ? 'Replace PDF' : 'Upload PDF'}</label>
+            <input type="file" id="l_brochure" accept="application/pdf,.pdf" hidden>
+            <span class="cell-sub">or paste a link</span>
+            <input type="url" id="l_brochureUrl" value="${fs.brochurePath ? '' : esc(fs.brochureUrl)}" placeholder="https://… (Dropbox, NAI site, etc.)">
+          </div>
+        </div>
+      </div>` : `<p class="cell-sub" style="margin-top:14px;">Listing links and brochures turn on after the database update (schema_v15.sql).</p>`}
     `;
+  }
+  function brochureCurrentHtml(){
+    if(brochureFile) return `<span class="bf-file">📄 ${esc(brochureFile.name)} <span class="cell-sub">— uploads when you save</span></span>`;
+    if(fs.brochureUrl) return `<span class="bf-file">📄 <a href="${esc(fs.brochureUrl)}" target="_blank" rel="noopener">${esc(fs.brochureName || 'Brochure')}</a> <button type="button" class="link-btn" id="bfRemove">Remove</button></span>`;
+    return `<span class="cell-sub">No brochure yet.</span>`;
   }
 
   function notesTabHtml(){
@@ -1867,6 +1956,7 @@ function openListingModal(listing, prefillOwnerContactId){
 
   function renderModalBody(root){
     const body = root.querySelector('#listingModalBody');
+    if(listingModalTab==='collab'){ body.innerHTML = '<div id="listingCollab"></div>'; renderCollab(body.querySelector('#listingCollab'), 'listing', l.id); return; }
     body.innerHTML = listingModalTab==='details' ? detailsTabHtml() : listingModalTab==='notes' ? notesTabHtml() : listingModalTab==='broker' ? brokerTabHtml() : clientsTabHtml();
     if(listingModalTab==='details'){
       const bind = (id, key, isNumber) => {
@@ -1877,6 +1967,22 @@ function openListingModal(listing, prefillOwnerContactId){
       bind('l_address','address'); bind('l_type','listingType'); bind('l_ptype','propertyType');
       bind('l_status','status'); bind('l_exp','expirationDate'); bind('l_price','price');
       bind('l_sf','squareFeet'); bind('l_persf','pricePerSf'); bind('l_comm','commissionPct');
+      if(v15Ready){
+        bind('l_url','listingUrl');
+        const cur = root.querySelector('#brochureCurrent');
+        const wireRemove = ()=>{ const b = root.querySelector('#bfRemove'); if(b) b.onclick = ()=>{ fs.brochureUrl=''; fs.brochurePath=''; fs.brochureName=''; brochureFile=null; cur.innerHTML = brochureCurrentHtml(); }; };
+        wireRemove();
+        root.querySelector('#l_brochure').addEventListener('change', e=>{
+          const f = e.target.files[0]; if(!f) return;
+          if(!/\.pdf$/i.test(f.name) && f.type!=='application/pdf'){ toast('Please choose a PDF'); return; }
+          if(f.size > 50*1024*1024){ toast('That PDF is over 50 MB — try a compressed version'); return; }
+          brochureFile = f; root.querySelector('#l_brochureUrl').value=''; cur.innerHTML = brochureCurrentHtml();
+        });
+        root.querySelector('#l_brochureUrl').addEventListener('input', e=>{
+          const v = e.target.value.trim(); if(!v) return;
+          brochureFile = null; fs.brochureUrl = v; fs.brochurePath = ''; fs.brochureName = 'Brochure'; cur.innerHTML = brochureCurrentHtml(); wireRemove();
+        });
+      }
       root.querySelector('#l_owner').addEventListener('change', e=>{
         fs.ownerContactId = e.target.value;
         root.querySelector('#ownerInfo').textContent = contactMiniInfo(fs.ownerContactId);
@@ -1947,7 +2053,7 @@ function openListingModal(listing, prefillOwnerContactId){
   }
 
   const tabs = isEdit
-    ? [['details','Details'],['notes','Notes'],['broker','Broker'],['clients','Potential Clients']]
+    ? [['details','Details'],['notes','Notes'],['broker','Broker'],['clients','Potential Clients'], ...(v15Ready ? [['collab','Collaborate']] : [])]
     : [['details','Details'],['notes','Notes'],['broker','Broker']];
   const html = `
     <div class="modal-overlay">
@@ -2006,9 +2112,20 @@ function openListingModal(listing, prefillOwnerContactId){
       clientContactId: fs.clientContactId || null,
       brokerEmails: fs.brokerEmails,
       notes: fs.notes.trim(),
+      listingUrl: normalizeUrl(fs.listingUrl), brochureUrl: normalizeUrl(fs.brochureUrl), brochurePath: fs.brochurePath, brochureName: fs.brochureName,
     };
     const btn = document.getElementById('saveListingBtn');
     btn.disabled = true;
+    if(v15Ready && brochureFile){
+      btn.textContent = 'Uploading brochure…';
+      try{
+        const up = await uploadBrochure(brochureFile, l.id || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())));
+        Object.assign(data, up);
+        if(fs.brochurePath && fs.brochurePath !== up.brochurePath) supabaseClient.storage.from(BROCHURE_BUCKET).remove([fs.brochurePath]);
+      }catch(e){ toast('Brochure upload failed: '+e.message); btn.disabled=false; btn.textContent = isEdit?'Save Changes':'Add Listing'; return; }
+    } else if(v15Ready && l.brochurePath && !fs.brochurePath){
+      supabaseClient.storage.from(BROCHURE_BUCKET).remove([l.brochurePath]);
+    }
     if(isEdit){
       const { error } = await supabaseClient.from('listings').update(listingToRow({ ...data, ownerEmail: l.ownerEmail })).eq('id', l.id);
       if(error){ toast('Save failed: '+error.message); btn.disabled=false; return; }
@@ -2690,6 +2807,10 @@ function renderSettings(){
           </div>
         </div>
       </div>
+      <div class="panel" id="st_profilePanel">
+        <div class="panel-head"><h3>Your profile</h3></div>
+        <div class="panel-body"><p>Loading…</p></div>
+      </div>
       <div class="panel" id="st_assistantPanel">
         <div class="panel-head"><h3>Assistant connections</h3></div>
         <div class="panel-body"><p>Loading…</p></div>
@@ -2714,6 +2835,7 @@ function renderSettings(){
   view.querySelector('#st_import').addEventListener('change', e=>{ importFromFile(e.target.files[0]); e.target.value=''; });
   view.querySelector('#st_seed').onclick = loadSampleData;
   view.querySelector('#st_wipe').onclick = wipeAllData;
+  if(typeof renderProfileSettings === 'function') renderProfileSettings(view.querySelector('#st_profilePanel'));
   if(typeof renderAssistantSettings === 'function') renderAssistantSettings(view.querySelector('#st_assistantPanel'));
 }
 

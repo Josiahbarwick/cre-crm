@@ -4,12 +4,13 @@
 //
 // Deploy: Supabase dashboard > Edge Functions > Deploy a new function > name it "assistant",
 // paste this file, then Edge Functions > Secrets: add ANTHROPIC_API_KEY.
-// Optional secret ASSISTANT_MODEL overrides the default model.
+// Runs on Claude Opus 5.5 by default (Anthropic's most capable generally available model).
+// Optional secret ASSISTANT_MODEL overrides it, e.g. claude-sonnet-5-5 to lower cost.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const ANTHROPIC_KEY = Deno.env.get("ANTHROPIC_API_KEY") ?? "";
-const MODEL = Deno.env.get("ASSISTANT_MODEL") ?? "claude-sonnet-5-5";
+const MODEL = Deno.env.get("ASSISTANT_MODEL") ?? "claude-opus-5-5";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 
@@ -42,22 +43,35 @@ Deno.serve(async (req) => {
   if (!messages.length) return json({ error: "No messages." }, 400);
   if (JSON.stringify(messages).length > 900_000) return json({ error: "This conversation is too long — start a new one." }, 413);
 
-  const upstream = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "x-api-key": ANTHROPIC_KEY,
-      "anthropic-version": "2023-06-01",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      model: MODEL,
-      max_tokens: Math.min(Number(body.max_tokens) || 2048, 4096),
-      system: typeof body.system === "string" ? body.system.slice(0, 40_000) : undefined,
-      tools: Array.isArray(body.tools) ? body.tools.slice(0, 40) : undefined,
-      messages,
-    }),
+  // System prompt: plain text, or text blocks (lets the CRM mark the long, unchanging part for prompt caching).
+  let system: unknown = undefined;
+  if (typeof body.system === "string") system = body.system.slice(0, 40_000);
+  else if (Array.isArray(body.system)) system = body.system.filter((b: any) => b && b.type === "text").slice(0, 4);
+
+  const payload = JSON.stringify({
+    model: MODEL,
+    max_tokens: Math.min(Number(body.max_tokens) || 4096, 8192),
+    system,
+    tools: Array.isArray(body.tools) ? body.tools.slice(0, 40) : undefined,
+    messages,
   });
-  const data = await upstream.json().catch(() => ({ error: { message: "Bad response from Anthropic." } }));
-  if (!upstream.ok) return json({ error: data?.error?.message ?? `Anthropic error ${upstream.status}` }, 502);
+
+  // Retry briefly when Anthropic is busy (429 rate limit, 529 overloaded, 5xx).
+  let upstream: Response | null = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    upstream = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: payload,
+    });
+    if (![429, 500, 502, 503, 529].includes(upstream.status)) break;
+    const wait = Number(upstream.headers.get("retry-after")) * 1000 || 1500 * 2 ** attempt;
+    await new Promise((r) => setTimeout(r, Math.min(wait, 10_000)));
+  }
+  const data = await upstream!.json().catch(() => ({ error: { message: "Bad response from Anthropic." } }));
+  if (!upstream!.ok) {
+    const busy = [429, 529].includes(upstream!.status);
+    return json({ error: busy ? "Claude is busy right now — try again in a minute." : (data?.error?.message ?? `Anthropic error ${upstream!.status}`) }, 502);
+  }
   return json(data);
 });

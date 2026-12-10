@@ -25,7 +25,7 @@ jobs:
       - name: Stage public site files
         run: |
           mkdir -p _site
-          cp index.html app.js assistant.js redirect.html style.css logo.svg logo-dark.svg _site/
+          cp index.html app.js assistant.js planner.js projects.js redirect.html style.css logo.svg logo-dark.svg _site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

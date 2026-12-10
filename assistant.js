@@ -28,7 +28,7 @@ const ASSIST = {
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const GRAPH_SCOPES = ['User.Read', 'Mail.ReadWrite', 'Mail.Send', 'Calendars.ReadWrite'];
 const BLAST_LIMIT = 50;
-const MAX_STEPS = 14;
+const MAX_STEPS = 16;
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Chicago';
 
 /* ---------------- settings & connections ---------------- */
@@ -200,7 +200,7 @@ const TOOLS = {
     run: async ({status})=>{
       let l = state.listings.slice();
       if(status) l = l.filter(x=>(x.status||'').toLowerCase()===status.toLowerCase());
-      return l.slice(0,80).map(x=>({ id:x.id, address:x.address, type:x.listingType, propertyType:x.propertyType, status:x.status, price:x.price, squareFeet:x.squareFeet, pricePerSf:x.pricePerSf, expires:x.expirationDate, notes:oneLine(x.notes,200) }));
+      return l.slice(0,80).map(x=>({ id:x.id, address:x.address, type:x.listingType, propertyType:x.propertyType, status:x.status, price:x.price, squareFeet:x.squareFeet, pricePerSf:x.pricePerSf, expires:x.expirationDate, listingLink:x.listingUrl||null, brochureLink:x.brochureUrl||null, notes:oneLine(x.notes,200) }));
     },
   },
   crm_followups: {
@@ -216,13 +216,56 @@ const TOOLS = {
     },
   },
   /* ---- CRM (write, low-risk) ---- */
-  crm_add_todo: {
-    description: 'Add a to-do to the signed-in user\'s CRM list.',
-    input_schema: { type:'object', properties:{ title:{type:'string'}, due_date:{type:'string', description:'YYYY-MM-DD'} }, required:['title'] },
-    run: async ({title, due_date})=>{
-      const { error } = await supabaseClient.from('todos').insert({ user_id: currentUserId(), title, due_date: due_date||null });
+  todo_list: {
+    description: 'The signed-in user\'s own open to-dos (id, title, due date, priority, linked contact). Only their own — to-do lists are private.',
+    input_schema: { type:'object', properties:{ include_done:{type:'boolean'} } },
+    run: async ({include_done})=>state.todos.filter(t=>t.userId===currentUserId() && (include_done || !t.done))
+      .map(t=>({ id:t.id, title:t.title, due:t.dueDate||null, priority:t.priority||'Normal', done:t.done, contact:(contactById(t.contactId)||{}).name||null })),
+  },
+  todo_add: {
+    description: 'Add a to-do to the signed-in user\'s private list. Use contact_id when it\'s about a CRM contact.',
+    input_schema: { type:'object', properties:{ title:{type:'string'}, due_date:{type:'string', description:'YYYY-MM-DD'}, priority:{type:'string', enum:['High','Normal','Low']}, contact_id:{type:'string'} }, required:['title'] },
+    run: async (a)=>{
+      const row = { user_id: currentUserId(), title: a.title, due_date: a.due_date||null };
+      if(typeof v15Ready!=='undefined' && v15Ready){ row.priority = a.priority||'Normal'; row.contact_id = a.contact_id||null; }
+      const { error } = await supabaseClient.from('todos').insert(row);
       if(error) return { error: error.message };
       return { ok:true };
+    },
+  },
+  todo_complete: {
+    description: 'Mark the user\'s to-dos done (easy to undo from the To-Do page).',
+    input_schema: { type:'object', properties:{ ids:{type:'array', items:{type:'string'}} }, required:['ids'] },
+    run: async ({ids})=>{
+      const patch = { done:true }; if(typeof v15Ready!=='undefined' && v15Ready) patch.completed_at = new Date().toISOString();
+      const { error } = await supabaseClient.from('todos').update(patch).in('id', ids||[]);
+      return error ? { error:error.message } : { ok:true, completed:(ids||[]).length };
+    },
+  },
+  team_calendar_list: {
+    description: 'Entries on the CRM team calendar between two dates (everyone\'s, or one person\'s). Each has whose it is. Teammates\' entries are read-only.',
+    input_schema: { type:'object', properties:{ start:{type:'string', description:'YYYY-MM-DD'}, end:{type:'string', description:'YYYY-MM-DD'}, person_email:{type:'string'} }, required:['start','end'] },
+    run: async ({start, end, person_email})=>state.meetings
+      .filter(m=>m.meetingDate>=start && m.meetingDate<=end && (!person_email || (m.ownerEmail||'').toLowerCase()===person_email.toLowerCase()))
+      .sort((a,b)=>(a.meetingDate+(a.meetingTime||'')).localeCompare(b.meetingDate+(b.meetingTime||'')))
+      .map(m=>({ id:m.id, title:m.title, date:m.meetingDate, start:m.meetingTime||'all day', end:m.endTime||null, type:m.meetingType, location:m.location||null, owner:m.ownerEmail, mine:(m.ownerEmail||'').toLowerCase()===currentUserEmail().toLowerCase(), contact:(contactById(m.contactId)||{}).name||null })),
+  },
+  team_calendar_add: {
+    description: 'Put an entry on the signed-in user\'s CRM calendar (the team can see it; only they can change it). Doesn\'t invite anyone — use cal_create_event for Outlook invites.',
+    input_schema: { type:'object', properties:{ title:{type:'string'}, date:{type:'string', description:'YYYY-MM-DD'}, start:{type:'string', description:'HH:MM, omit for all day'}, end:{type:'string', description:'HH:MM'}, type:{type:'string', enum:['Meeting','Call','Tour','Showing','Closing','Prospecting','Personal','Out of office']}, location:{type:'string'}, contact_id:{type:'string'}, notes:{type:'string'} }, required:['title','date'] },
+    run: async (a)=>{
+      const { error } = await supabaseClient.from('meetings').insert(meetingToRow({ title:a.title, meetingDate:a.date, meetingTime:a.start||null, endTime:a.end||null, meetingType:a.type||'Meeting', location:a.location||'', contactId:a.contact_id||null, notes:a.notes||'', ownerEmail:currentUserEmail() }));
+      return error ? { error:error.message } : { ok:true };
+    },
+  },
+  cal_team_availability: {
+    description: 'Teammates\' Outlook free/busy times (no details) between two times, to find a time that works for several brokers. Pass their emails; the signed-in user is included automatically.',
+    input_schema: { type:'object', properties:{ emails:{type:'array', items:{type:'string'}}, start:{type:'string', description:'YYYY-MM-DDTHH:MM local'}, end:{type:'string'} }, required:['emails','start','end'] },
+    run: async ({emails, start, end})=>{
+      const list = [...new Set([currentUserEmail(), ...(emails||[])].map(e=>e.toLowerCase()))].slice(0,20);
+      const r = await graph('POST', '/me/calendar/getSchedule', { schedules:list, availabilityViewInterval:30,
+        startTime:{ dateTime:start.length===16?start+':00':start, timeZone:TZ }, endTime:{ dateTime:end.length===16?end+':00':end, timeZone:TZ } });
+      return (r.value||[]).map(x=>({ person:x.scheduleId, busy:(x.scheduleItems||[]).filter(i=>i.status!=='free').map(i=>({ from:i.start.dateTime.slice(0,16), to:i.end.dateTime.slice(0,16), status:i.status })), error:x.error && x.error.message }));
     },
   },
   crm_log_note: {
@@ -389,7 +432,8 @@ const TOOLS = {
     description: 'Put a meeting on the user\'s Outlook calendar. If attendees are listed, Outlook sends them invitations. Times are local (' + TZ + '). The user must approve.',
     input_schema: { type:'object', properties:{
       subject:{type:'string'}, start:{type:'string', description:'YYYY-MM-DDTHH:MM'}, end:{type:'string', description:'YYYY-MM-DDTHH:MM'},
-      attendees:{type:'array', items:{type:'string'}}, location:{type:'string'}, notes:{type:'string'}, teams_meeting:{type:'boolean'} },
+      attendees:{type:'array', items:{type:'string'}}, location:{type:'string'}, notes:{type:'string'}, teams_meeting:{type:'boolean'},
+      meeting_type:{type:'string', enum:['Meeting','Call','Tour','Showing','Closing','Prospecting']}, share_with_team:{type:'boolean', description:'also show it on the CRM team calendar (default true)'} },
       required:['subject','start','end'] },
     preview: (a)=>({ title: (a.attendees&&a.attendees.length) ? 'Schedule this and send invitations?' : 'Add this to your calendar?',
       sub: (a.attendees&&a.attendees.length) ? 'Invitations go out as soon as you approve.' : 'Only your calendar changes.',
@@ -403,6 +447,11 @@ const TOOLS = {
         attendees:(a.attendees||[]).map(x=>({ emailAddress:{ address:x }, type:'required' })),
         isOnlineMeeting: !!a.teams_meeting, onlineMeetingProvider: a.teams_meeting ? 'teamsForBusiness' : undefined,
       });
+      const firstContact = (a.attendees||[]).map(contactByEmail).find(Boolean);
+      if(typeof v15Ready!=='undefined' && v15Ready && a.share_with_team !== false){
+        await supabaseClient.from('meetings').insert(meetingToRow({ title:a.subject, meetingDate:a.start.slice(0,10), meetingTime:a.start.slice(11,16), endTime:a.end.slice(11,16),
+          location: a.teams_meeting ? 'Teams' : (a.location||''), meetingType: a.meeting_type||'Meeting', contactId: firstContact ? firstContact.id : null, ownerEmail: currentUserEmail(), outlookEventId: ev.id, notes:a.notes||'' }));
+      }
       for(const t of a.attendees||[]){ const c = contactByEmail(t); if(c) await logActivity('meeting', `Meeting scheduled: ${a.subject} (${fmtRange(a.start,a.end)})`, c.id, null); }
       await assistLog('event', `Scheduled: ${a.subject}`, { start:a.start, attendees:a.attendees });
       return { ok:true, event_id:ev.id, link:ev.webLink };
@@ -485,45 +534,106 @@ const ICONS = {
   inbox:'<svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 12h-4a3 3 0 0 1-6 0H5V5h14v10z"/></svg>',
 };
 const AGENTS = {
+  general: {
+    name:'Ask anything', desc:'One assistant for everything — CRM, to-dos, team calendar, projects, Outlook mail and calendar.',
+    tools:'*',
+    prompt:`You're the user's all-round assistant. Work out what they need, use whatever tools help, and get it done in as few steps as you can. If a request is big, say the plan in one line, then do it.`,
+    starters:['What should I focus on today?','Add a to-do to call Pat Lindgren Friday','When are Alex and I both free next week?','What\'s happening on our projects?'],
+  },
   organizer: {
-    name:'Daily briefing', desc:'Your calendar, inbox and CRM follow-ups turned into a plan for the day.',
-    tools:['cal_list_events','cal_find_free_time','mail_search','mail_read','crm_followups','crm_list_deals','crm_search_contacts','crm_get_contact','crm_add_todo','mail_create_draft','mail_flag','cal_create_event'],
-    prompt:`You plan the user's day. Pull today's and tomorrow's calendar, unread and flagged mail from the last 2 days, and their CRM follow-ups and to-dos. Then give a short, prioritized plan: what has to happen today (with times), who to call or email back and why, deals that need a push, and anything to prepare for upcoming meetings. Offer to draft replies, add to-dos or block time — do those only when asked.`,
+    name:'Daily briefing', desc:'Your calendar, inbox, to-dos and follow-ups turned into a plan for the day.',
+    tools:['cal_list_events','cal_find_free_time','team_calendar_list','mail_search','mail_read','crm_followups','todo_list','todo_add','todo_complete','crm_list_deals','crm_search_contacts','crm_get_contact','project_list','mail_create_draft','mail_flag','cal_create_event','team_calendar_add'],
+    prompt:`You plan the user's day. In one round of tool calls, pull: today's and tomorrow's Outlook calendar, their CRM calendar entries, unread mail from the last 2 days, their CRM follow-ups and open to-dos, and their active projects. Then give a short, prioritized plan:
+1. Today's schedule with times, and what to prep for each meeting.
+2. Who to call or email back and why (overdue first).
+3. Deals or projects that need a push.
+4. To-dos due today or overdue.
+End with 2-3 concrete offers ("Want me to draft the reply to Mike?"). Do those only when asked. If Outlook isn't connected, work from the CRM alone and say so in one line.`,
     starters:['Plan my day','What do I need to prep for tomorrow\'s meetings?','Which follow-ups are overdue?','Block 2 hours tomorrow morning for cold calls'],
   },
   email: {
     name:'Email writer', desc:'Writes emails and replies in your voice using what\'s in the CRM. Saves to Outlook drafts.',
-    tools:['crm_search_contacts','crm_get_contact','crm_list_listings','crm_list_deals','mail_search','mail_read','mail_create_draft','mail_send','crm_log_note'],
-    prompt:`You write emails for a commercial real estate broker at NAI Pfefferle in southeastern Wisconsin. Look up the contact (and any listing or deal) in the CRM first and use real details — never invent property facts, prices or numbers. Write short, plain, confident emails in a casual-professional voice. Unless the user clearly says to send, save the email to Outlook drafts and tell them it's there. Show the email text in your reply too.`,
+    tools:['crm_search_contacts','crm_get_contact','crm_list_listings','crm_list_deals','mail_search','mail_read','mail_create_draft','mail_send','crm_log_note','todo_add'],
+    prompt:`You write emails for a commercial real estate broker. Before writing:
+- Look up the contact in the CRM (and the listing or deal it's about), and read the email you're replying to.
+- Use real details only — never invent property facts, prices, square footage, dates or numbers. If something's missing, leave a clear [blank] and say so.
+- When an email is about one of our listings, include its listing link and brochure link if the CRM has them.
+Style: short, plain, confident, casual-professional. Lead with the point. One clear ask or next step. No filler ("I hope this finds you well"), no exclamation points, no buzzwords.
+Unless the user clearly says to send, save to Outlook drafts and say it's there. Show the email text in your reply.
+After a reply that promises something (sending comps, a tour), offer to add a to-do.`,
     starters:['Draft a follow-up to my last call with…','Reply to the latest email from…','Write an intro to a new prospect about our 137 Wisconsin Ave listing','Check my inbox for anyone waiting on a reply and draft responses'],
   },
   blast: {
     name:'Email blast', desc:'Personalized one-to-one emails to a group from the CRM — listings, market updates, check-ins.',
     tools:['crm_filter_contacts','crm_search_contacts','crm_list_listings','crm_get_contact','mail_create_draft','mail_send_blast'],
-    prompt:`You run email blasts. Step 1: build the recipient list from the CRM with the user (filters like status, property type, owner) and show the count. Step 2: write one email using {first_name} and {company} merge fields; keep it short and specific, with real listing details from the CRM. Step 3: send a test to the user's own address with mail_create_draft if they want to proofread. Step 4: call mail_send_blast — the user approves the final list and message. Never put everyone on one email. Skip contacts with status Dead and anyone without an email. Max ${BLAST_LIMIT} per blast; offer to split bigger lists.`,
+    prompt:`You run email blasts.
+1. Build the recipient list from the CRM with the user (status, property type, owner) and show the count and who's on it. Skip Dead contacts and anyone without an email. Don't include contacts owned by other brokers unless the user asks.
+2. Write one email with {first_name} and {company} merge fields. Short and specific: what the property is, the 2-3 numbers that matter, the listing link and brochure link if the CRM has them, and one ask.
+3. Offer to save a test copy to the user's drafts first.
+4. Call mail_send_blast — the user approves the final list and message.
+Never put everyone on one email. Max ${BLAST_LIMIT} per blast; offer to split bigger lists into batches.`,
     starters:['Send our new industrial listing to my Warm and Hot industrial contacts','Quarterly market check-in to all my clients','Who would be a good fit for 643 Meadow Ln?'],
   },
   calendar: {
-    name:'Calendar', desc:'Schedules meetings, finds open time, reschedules and sends invites in Outlook.',
-    tools:['cal_list_events','cal_find_free_time','cal_create_event','cal_update_event','crm_search_contacts','crm_get_contact','mail_create_draft','crm_add_todo'],
-    prompt:`You manage the user's Outlook calendar. Today is {today} and the user's time zone is ${TZ}. Check for conflicts before proposing a time. When scheduling with a CRM contact, look up their email. Default length 30 minutes for calls, 60 for tours and meetings; add a travel buffer for property tours. Ask before inviting outside people if the user didn't name them.`,
-    starters:['What does my week look like?','Set up a 30-min call with… next week','Find 3 times for a property tour Thursday or Friday','Move my 2pm today to tomorrow'],
+    name:'Calendar', desc:'Schedules meetings, finds open time with clients and teammates, reschedules, sends invites.',
+    tools:['cal_list_events','cal_find_free_time','cal_team_availability','team_calendar_list','team_calendar_add','cal_create_event','cal_update_event','crm_search_contacts','crm_get_contact','mail_create_draft','todo_add'],
+    prompt:`You manage the user's calendar. Today is {today}; time zone ${TZ}.
+- Check their Outlook calendar for conflicts before proposing a time. Offer 2-3 options unless they named one.
+- For meetings with teammates, use cal_team_availability to find time everyone is free.
+- Look up CRM contacts' emails; don't invite outside people the user didn't name.
+- Defaults: 30 min for calls, 60 for meetings and tours, plus 30 min travel buffer around property tours. Business hours 8-5:30 unless told otherwise.
+- Outlook events you create also go on the CRM team calendar so the team can see them.
+- You can only change the user's own entries; teammates' calendars are read-only.`,
+    starters:['What does my week look like?','Set up a 30-min call with… next week','When is the whole team free for an hour next week?','Move my 2pm today to tomorrow'],
   },
   inbox: {
     name:'Inbox cleanup', desc:'Sorts the inbox: flags what needs you, drafts replies, files newsletters and noise.',
-    tools:['mail_search','mail_read','mail_list_folders','mail_move','mail_mark_read','mail_flag','mail_create_draft','crm_search_contacts'],
-    prompt:`You clean up the user's Outlook inbox. Look at the most recent 50 inbox messages (more if asked). Sort them into: needs a reply (flag it and offer a draft), FYI / keep, newsletters & listing alerts (move to a "Newsletters" folder), and noise or promotions (move to "archive"). Anything from a CRM contact or about a deal is never noise. Present the plan as a short summary with counts, then propose the moves with mail_move — one approval per destination, with a short description line for each message. Never use "deleteditems" unless the user asks.`,
+    tools:['mail_search','mail_read','mail_list_folders','mail_move','mail_mark_read','mail_flag','mail_create_draft','crm_search_contacts','todo_add'],
+    prompt:`You clean up the user's Outlook inbox. Look at the most recent 50 messages (more if asked). Sort into:
+- Needs a reply → flag it, and offer drafts.
+- FYI → leave it.
+- Newsletters and listing alerts → move to a "Newsletters" folder.
+- Promotions and noise → move to "archive".
+Anything from a CRM contact or about a deal is never noise — check names against the CRM when unsure. Show a short summary with counts first, then propose moves with mail_move — one approval per destination, with a description line for each message. Never use "deleteditems" unless asked.`,
     starters:['Clean up my inbox','What in my inbox actually needs a reply?','File all the LoopNet and CoStar alerts','Find emails from CRM contacts I haven\'t answered'],
   },
 };
+ICONS.general = '<svg viewBox="0 0 24 24"><path d="M12 2l1.9 4.6L18.5 8l-4.6 1.9L12 14.5l-1.9-4.6L5.5 8l4.6-1.4L12 2zm6 11l1 2.4 2.5 1-2.5 1L18 20l-1-2.6-2.5-1 2.5-1L18 13zM6 14l.8 1.9 1.9.8-1.9.8L6 19.4l-.8-1.9-1.9-.8 1.9-.8L6 14z"/></svg>';
+ASSIST.agentKey = 'general';
+function agentTools(agent){
+  const names = agent.tools === '*' ? Object.keys(TOOLS) : agent.tools;
+  return names.filter(n=>TOOLS[n]);
+}
 
 function systemPrompt(agent){
-  const today = new Date().toLocaleDateString('en-US',{ weekday:'long', year:'numeric', month:'long', day:'numeric' });
-  return [
-    `You are the Assistant inside the NAI Pfefferle CRM, working for ${currentUserEmail()} (a commercial real estate broker in southeastern Wisconsin). Today is ${today}; time zone ${TZ}.`,
-    agent.prompt.replace('{today}', today),
-    `Rules: Use the tools for facts — don't guess contact details, listing facts, prices or meeting times. Sending email, sending blasts, scheduling and moving mail each stop for the user's approval; you'll get the result after they decide — if they reject, ask what to change. Never claim something was sent or scheduled unless the tool result says so. Keep replies short and skimmable. Write dates like "Tue Dec 9, 2:00 PM".`,
-  ].join('\n\n');
+  const now = new Date();
+  const today = now.toLocaleDateString('en-US',{ weekday:'long', year:'numeric', month:'long', day:'numeric' });
+  const prof = (typeof myProfile==='function' && myProfile()) || {};
+  const team = (typeof teamPeople==='function' ? teamPeople() : []).filter(e=>e!==currentUserEmail().toLowerCase()).map(e=>`${typeof personName==='function'?personName(e):e} <${e}>`).join(', ');
+  const who = [prof.display_name || currentUserEmail(), prof.title, 'NAI Pfefferle'].filter(Boolean).join(', ');
+  const stable = [
+    `You are the Assistant inside the NAI Pfefferle team CRM — a commercial real estate brokerage in southeastern Wisconsin (Waukesha County, Milwaukee and nearby). You work for ${who} <${currentUserEmail()}>.`,
+    agent.prompt,
+    `Rules:
+- Use tools for facts. Never guess contact details, listing facts, prices, square footage or meeting times.
+- Sending email, email blasts, scheduling and moving mail each stop for the user's approval. If they reject, ask what to change. Never say something was sent or scheduled unless the tool result says so.
+- To-do lists are private; the team calendar is shared but the user can only change their own entries.
+- If a tool errors (e.g. Outlook not connected), say so in one line and continue with what you can do.
+- Keep replies short and skimmable: lead with the answer, short bullets, no preamble. Dates like "Tue Dec 9, 2:00 PM".`,
+    prof.signature ? `Sign emails with exactly this signature:\n${prof.signature}` : `Sign emails with: ${prof.display_name || 'the user\'s name'}${prof.title ? '\n'+prof.title : ''}\nNAI Pfefferle${prof.phone ? '\n'+prof.phone : ''}`,
+    team ? `Teammates: ${team}.` : '',
+  ].filter(Boolean).join('\n\n');
+  const dynamic = `Today is ${today}, ${now.toLocaleTimeString('en-US',{ hour:'numeric', minute:'2-digit' })} (${TZ}).`;
+  // The long, unchanging part is cached by Claude between turns, so replies come back faster.
+  return [{ type:'text', text: stable.replace('{today}', today), cache_control:{ type:'ephemeral' } }, { type:'text', text: dynamic }];
+}
+// Older tool results get shortened so long conversations stay fast and focused.
+function compactMessages(msgs){
+  const keepFrom = Math.max(0, msgs.length - 6);
+  return msgs.map((m, i)=>{
+    if(i >= keepFrom || m.role!=='user' || typeof m.content==='string') return m;
+    return { role:'user', content: m.content.map(b=>b.type==='tool_result' && typeof b.content==='string' && b.content.length>1500 ? Object.assign({}, b, { content: b.content.slice(0,1500)+' …(shortened)' }) : b) };
+  });
 }
 
 /* ---------------- agent loop ---------------- */
@@ -533,9 +643,12 @@ async function runAgentTurn(userText){
   renderChatMessage('user', userText);
   setBusy(true);
   try{
-    const toolDefs = agent.tools.map(n=>({ name:n, description:TOOLS[n].description, input_schema:TOOLS[n].input_schema }));
+    const toolDefs = agentTools(agent).map(n=>({ name:n, description:TOOLS[n].description, input_schema:TOOLS[n].input_schema }));
+    if(toolDefs.length) toolDefs[toolDefs.length-1] = Object.assign({}, toolDefs[toolDefs.length-1], { cache_control:{ type:'ephemeral' } });
     for(let step=0; step<MAX_STEPS; step++){
-      const resp = await aiCall({ system: systemPrompt(agent), messages: ASSIST.messages, tools: toolDefs, max_tokens: 2048 });
+      let resp;
+      try{ resp = await aiCall({ system: systemPrompt(agent), messages: compactMessages(ASSIST.messages), tools: toolDefs, max_tokens: 4096 }); }
+      catch(e){ if(/busy|network|fetch/i.test(e.message)){ await new Promise(r=>setTimeout(r, 2500)); resp = await aiCall({ system: systemPrompt(agent), messages: compactMessages(ASSIST.messages), tools: toolDefs, max_tokens: 4096 }); } else throw e; }
       ASSIST.messages.push({ role:'assistant', content: resp.content });
       const texts = (resp.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('\n\n').trim();
       if(texts) renderChatMessage('assistant', texts);
@@ -543,7 +656,8 @@ async function runAgentTurn(userText){
       if(resp.stop_reason !== 'tool_use' || !uses.length) break;
       const results = [];
       for(const u of uses){
-        results.push({ type:'tool_result', tool_use_id:u.id, content: JSON.stringify(await executeTool(u)).slice(0, 60000) });
+        const out = await executeTool(u);
+        results.push({ type:'tool_result', tool_use_id:u.id, content: JSON.stringify(out===undefined?{ok:true}:out).slice(0, 60000), ...(out && out.error ? { is_error:true } : {}) });
       }
       ASSIST.messages.push({ role:'user', content: results });
       if(step === MAX_STEPS-1) renderChatMessage('error', 'Stopped after many steps. Tell me how you\'d like to continue.');
@@ -576,7 +690,9 @@ async function executeTool(use){
 const TOOL_LABELS = {
   crm_search_contacts:'Searching the CRM', crm_filter_contacts:'Building a contact list', crm_get_contact:'Reading the contact record',
   crm_list_deals:'Checking the deal pipeline', crm_list_listings:'Checking listings', crm_followups:'Checking follow-ups and to-dos',
-  crm_add_todo:'Adding a to-do', crm_log_note:'Noting it on the contact', mail_search:'Looking through your mail', mail_read:'Reading an email',
+  todo_list:'Checking your to-dos', todo_add:'Adding a to-do', todo_complete:'Checking off to-dos', team_calendar_list:'Checking the team calendar',
+  team_calendar_add:'Adding it to your calendar', cal_team_availability:'Checking the team\'s availability', project_list:'Checking projects',
+  project_get:'Reading the project', project_add_task:'Adding a project task', project_post_update:'Posting a project update', crm_log_note:'Noting it on the contact', mail_search:'Looking through your mail', mail_read:'Reading an email',
   mail_list_folders:'Checking your mail folders', mail_create_draft:'Saving a draft to Outlook', mail_mark_read:'Updating read status',
   mail_flag:'Flagging emails', cal_list_events:'Checking your calendar', cal_find_free_time:'Finding open time',
 };
@@ -711,7 +827,8 @@ async function renderAssistant(){
   await renderConnections(view.querySelector('#as_conn'));
 }
 function assistReady(){
-  const needsMs = AGENTS[ASSIST.agentKey].tools.some(t=>t.startsWith('mail_')||t.startsWith('cal_'));
+  // Inbox cleanup and blasts can't do anything without Outlook; the others fall back to the CRM.
+  const needsMs = ['inbox','blast'].includes(ASSIST.agentKey);
   return ASSIST.ai.configured && (!needsMs || ASSIST.msAccount);
 }
 async function renderConnections(box){
