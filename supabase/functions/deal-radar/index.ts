@@ -185,8 +185,8 @@ async function mkeVacant() {
 
 // Milwaukee County sheriff foreclosure sales (all municipalities), upcoming and recent.
 async function mkcForeclosures() {
-  const since = now().getTime() - 45 * 86400000;
-  const rows = await arcgisAll(MKC_FORECLOSE, `Sale_Date >= ${since}`, "MCLIO_TAXKEY,MUNINAME,Sale_Date,Plaintiff,Defendant,Case_No,Address,Comment,Sale_Price,Purchaser");
+  const since = new Date(now().getTime() - 45 * 86400000).toISOString().slice(0, 10);
+  const rows = await arcgisAll(MKC_FORECLOSE, `Sale_Date >= DATE '${since}'`, "MCLIO_TAXKEY,MUNINAME,Sale_Date,Plaintiff,Defendant,Case_No,Address,Comment,Sale_Price,Purchaser");
   const sigs: Sig[] = [];
   const missing: string[] = [];
   for (const r of rows) {
