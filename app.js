@@ -372,7 +372,9 @@ async function loadAllData(){
     state.collabUpdates = cu.error ? [] : (cu.data||[]);
   }
 
-  const leadsRes = await supabaseClient.from('leads').select('*').order('created_at',{ascending:false});
+  // Deal Radar rows (thousands) load page by page on their own view — see radar.js.
+  let leadsRes = await supabaseClient.from('leads').select('*').or('radar.is.null,radar.eq.false').order('created_at',{ascending:false});
+  if(leadsRes.error) leadsRes = await supabaseClient.from('leads').select('*').order('created_at',{ascending:false});
   leadsSchemaReady = !leadsRes.error;
   state.leads = leadsSchemaReady ? (leadsRes.data||[]).map(leadFromRow) : [];
 
@@ -3184,6 +3186,7 @@ function openLeadModal(lead, prefill){
     await loadAllData();
     close();
     if(document.getElementById('leadsBody')) renderLeads();
+    else if(document.getElementById('rdBody') && typeof renderLeadFinder==='function') renderLeadFinder();
   };
 }
 
@@ -3241,6 +3244,7 @@ function openConvertLeadModal(lead){
     toast('Contact added from lead');
     close();
     if(document.getElementById('leadsBody')) renderLeads();
+    else if(document.getElementById('rdBody') && typeof renderLeadFinder==='function') renderLeadFinder();
   };
 }
 
