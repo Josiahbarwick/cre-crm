@@ -352,6 +352,7 @@ async function mkeBuyers() {
 }
 
 // Common Council: land sales, rezonings, planned developments, TIFs, development agreements.
+// Not in the automatic run: Milwaukee's Legistar server refuses requests from Supabase's servers.
 async function mkeCouncil() {
   const since = new Date(now().getTime() - 120 * 86400000).toISOString().slice(0, 19);
   const terms = ["sale of", "rezon", "zoning change", "Planned Development", "tax incremental", "development agreement", "surplus", "conveyance", "Request for Proposal"];
@@ -424,7 +425,18 @@ async function upsertLeads(leads: any[]) {
     const { data } = await sb.from("leads").select("property_key").in("property_key", keys.slice(i, i + 300));
     (data || []).forEach((d: any) => existing.add(d.property_key));
   }
-  const fresh = leads.filter((l) => !existing.has(l.property_key));
+  // Skip anything already in Lead Finder under the same link (e.g. found earlier by the old finder).
+  const urls = leads.map((l) => l.source_url).filter(Boolean);
+  const takenUrls = new Set<string>();
+  for (let i = 0; i < urls.length; i += 200) {
+    const { data } = await sb.from("leads").select("source_url,property_key").in("source_url", urls.slice(i, i + 200));
+    (data || []).forEach((d: any) => { if (!d.property_key || !existing.has(d.property_key)) takenUrls.add(d.source_url); });
+  }
+  const seenUrl = new Set<string>();
+  const fresh = leads.filter((l) => {
+    if (existing.has(l.property_key) || takenUrls.has(l.source_url) || seenUrl.has(l.source_url)) return false;
+    seenUrl.add(l.source_url); return true;
+  });
   const old = leads.filter((l) => existing.has(l.property_key)).map(({ status, ...rest }) => rest);
   if (fresh.length) await upsert("leads", fresh, "property_key");
   for (const l of old) await sb.from("leads").update(l).eq("property_key", l.property_key);
@@ -433,7 +445,7 @@ async function upsertLeads(leads: any[]) {
 /* ------------------------------------------------------------------ runner */
 const SOURCES: Record<string, () => Promise<any>> = {
   mke_parcels: mkeParcels, mke_delinquent: mkeDelinquent, mke_vacant: mkeVacant, mkc_foreclosures: mkcForeclosures,
-  mkc_parcels: mkcParcels, wau_parcels: wauParcels, mke_buyers: mkeBuyers, mke_council: mkeCouncil, news,
+  mkc_parcels: mkcParcels, wau_parcels: wauParcels, mke_buyers: mkeBuyers, news,
   rescore: async () => ({}),
 };
 
