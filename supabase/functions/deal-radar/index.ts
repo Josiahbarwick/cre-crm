@@ -428,8 +428,10 @@ async function upsertLeads(leads: any[]) {
   // Skip anything already in Lead Finder under the same link (e.g. found earlier by the old finder).
   const urls = leads.map((l) => l.source_url).filter(Boolean);
   const takenUrls = new Set<string>();
-  for (let i = 0; i < urls.length; i += 200) {
-    const { data } = await sb.from("leads").select("source_url,property_key").in("source_url", urls.slice(i, i + 200));
+  // News links are long, so check them a few at a time to keep each request short.
+  for (let i = 0; i < urls.length; i += 15) {
+    const { data, error } = await sb.from("leads").select("source_url,property_key").in("source_url", urls.slice(i, i + 15));
+    if (error) throw new Error(`checking existing links: ${error.message}`);
     (data || []).forEach((d: any) => { if (!d.property_key || !existing.has(d.property_key)) takenUrls.add(d.source_url); });
   }
   const seenUrl = new Set<string>();
