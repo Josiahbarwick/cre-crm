@@ -80,6 +80,11 @@ async function arcgisAll(layer: string, where: string, fields: string, page = 20
 }
 
 async function upsert(table: string, rows: any[], onConflict: string, chunk = 800) {
+  // Postgres refuses two rows with the same key in one batch: keep the last one for each key.
+  const keyCols = onConflict.split(",");
+  const byKey = new Map<string, any>();
+  for (const r of rows) byKey.set(keyCols.map((k) => r[k]).join("\u0001"), r);
+  rows = [...byKey.values()];
   for (let i = 0; i < rows.length; i += chunk) {
     const { error } = await sb.from(table).upsert(rows.slice(i, i + chunk), { onConflict });
     if (error) throw new Error(`${table}: ${error.message}`);
@@ -94,7 +99,9 @@ async function resetSignals(county: string | string[], signals: string[]) {
 type Sig = { county: string; taxkey: string; signal: string; weight: number; detail: string; data?: any; source: string; source_url?: string | null };
 async function putSignals(sigs: Sig[]) {
   const ts = now().toISOString();
-  await upsert("radar_signals", sigs.map((s) => ({ ...s, active: true, last_seen: ts })), "county,taxkey,signal");
+  // When a property shows up twice for the same signal, the stronger one wins.
+  const sorted = [...sigs].sort((x, y) => x.weight - y.weight);
+  await upsert("radar_signals", sorted.map((s) => ({ ...s, active: true, last_seen: ts })), "county,taxkey,signal");
 }
 
 /* ------------------------------------------------------------------ sources */
