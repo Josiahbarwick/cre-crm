@@ -10,6 +10,8 @@
 
 const RADAR_GROUPS = [
   { key:'top',      label:'Top picks',          hint:'Score 60+ across every type' },
+  { key:'ready',    label:'Ready to contact',   hint:'Leads with an owner phone or email — start your calls here' },
+  { key:'followup', label:'Follow-ups due',     hint:'Leads with a follow-up date of today or earlier' },
   { key:'distress', label:'Distressed sellers', hint:'Foreclosure, back taxes, vacant buildings', kind:'Seller — distress' },
   { key:'owner',    label:'Owner-users',        hint:'Businesses that own their building and have held it a long time', kind:'Seller — owner-user' },
   { key:'long',     label:'Long-term owners',   hint:'Held 20+ years, or owner lives out of state', kind:'Seller — long-term owner' },
@@ -45,14 +47,18 @@ const RADAR = {
   mine: false, q: '', sort: 'score', page: 0, open: null, counts: {}, lastRun: null, seq: 0,
 };
 
+function radarApplyGroup(q, key){
+  const g = RADAR_GROUPS.find(x=>x.key===key);
+  if(g && g.kind) q = q.eq('lead_kind', g.kind);
+  if(key==='top') q = q.gte('confidence_score', 60);
+  if(key==='news') q = q.like('property_key', 'NEWS|%');
+  if(key==='ready') q = q.eq('has_contact', true).eq('do_not_contact', false);
+  if(key==='followup') q = q.lte('next_followup', new Date().toLocaleDateString('en-CA'));
+  return q;
+}
 function radarQuery(select, opts, skipGroup){
   let q = supabaseClient.from('leads').select(select, opts).eq('radar', true);
-  if(!skipGroup){
-    const g = RADAR_GROUPS.find(x=>x.key===RADAR.group);
-    if(g && g.kind) q = q.eq('lead_kind', g.kind);
-    if(RADAR.group==='top') q = q.gte('confidence_score', 60);
-    if(RADAR.group==='news') q = q.like('property_key', 'NEWS|%');
-  }
+  if(!skipGroup) q = radarApplyGroup(q, RADAR.group);
   if(RADAR.area) q = q.like('property_key', RADAR.area + '|%');
   const t = RADAR_TYPES.find(x=>x.key===RADAR.type);
   if(t && t.or) q = q.or(t.or);
@@ -66,6 +72,7 @@ function radarQuery(select, opts, skipGroup){
   return q;
 }
 function radarSorted(q){
+  if(RADAR.group==='followup') return q.order('next_followup', { ascending:true }).order('confidence_score', { ascending:false });
   if(RADAR.sort==='value') return q.order('assessed_value', { ascending:false, nullsFirst:false });
   if(RADAR.sort==='held') return q.order('years_held', { ascending:false, nullsFirst:false });
   if(RADAR.sort==='newest') return q.order('created_at', { ascending:false });
@@ -86,6 +93,7 @@ function renderLeadFinder(){
     <div class="page-head">
       <div><h1>Lead Finder</h1><p id="rdSub">Properties across Milwaukee and Waukesha counties that look ready to sell, lease, develop or buy</p></div>
       <div style="display:flex;gap:8px;">
+        <button class="btn outline" id="rdImport">Import CoStar contacts</button>
         <button class="btn outline" id="rdCsv">Download CSV</button>
       </div>
     </div>
@@ -124,6 +132,7 @@ function renderLeadFinder(){
   document.getElementById('rdSort').onchange = e=>{ RADAR.sort = e.target.value; RADAR.page = 0; radarLoad(false); };
   document.getElementById('rdMine').onchange = e=>{ RADAR.mine = e.target.checked; reload(); };
   document.getElementById('rdCsv').onclick = radarCsv;
+  document.getElementById('rdImport').onclick = openCostarImport;
   radarLoad(true);
 }
 
@@ -149,7 +158,7 @@ async function radarLoad(withCounts){
   const body = document.getElementById('rdBody');
   if(!body) return;
   const from = RADAR.page * RADAR_PAGE;
-  const cols = 'id,title,address,municipality,owner_name,owner_mailing,owner_email,lead_kind,property_key,property_type_guess,confidence_score,reasons,building_sf,units,acres,assessed_value,years_held,status,source_url,snippet,signal_type,contact_id,notes,created_at,source,location_text';
+  const cols = 'id,title,address,municipality,owner_name,owner_mailing,owner_email,lead_kind,property_key,property_type_guess,confidence_score,reasons,building_sf,units,acres,assessed_value,years_held,status,source_url,snippet,signal_type,contact_id,notes,created_at,source,location_text,contact_name,contact_phone,contact_email,has_contact,last_touch,last_touch_at,next_followup';
   const res = await radarSorted(radarQuery(cols, { count:'exact' })).range(from, from + RADAR_PAGE - 1);
   if(seq !== RADAR.seq) return;
   if(res.error){ body.innerHTML = `<tr><td colspan="7" class="cell-sub" style="padding:28px;">Couldn't load the radar: ${esc(res.error.message)}</td></tr>`; return; }
@@ -174,11 +183,7 @@ async function radarLoad(withCounts){
 
 async function radarCounts(seq){
   const out = await Promise.all(RADAR_GROUPS.map(async g=>{
-    let q = radarQuery('id', { count:'exact', head:true }, true);
-    if(g.kind) q = q.eq('lead_kind', g.kind);
-    if(g.key==='top') q = q.gte('confidence_score', 60);
-    if(g.key==='news') q = q.like('property_key', 'NEWS|%');
-    const { count } = await q;
+    const { count } = await radarApplyGroup(radarQuery('id', { count:'exact', head:true }, true), g.key);
     return [g.key, count||0];
   }));
   if(seq !== RADAR.seq) return;
@@ -214,7 +219,10 @@ function radarRowHtml(r){
   return `<tr data-id="${esc(r.id)}" class="rd-row ${RADAR.open===r.id?'sel':''}">
     <td>${radarScoreHtml(r.confidence_score)}</td>
     <td><div class="cell-name">${esc(place.length>70?place.slice(0,68)+'…':place)}</div><div class="cell-sub">${esc(sub)}</div></td>
-    <td><div>${esc(r.owner_name||'')}</div>${r.owner_mailing && !/^\s*$/.test(r.owner_mailing) ? `<div class="cell-sub">${esc(String(r.owner_mailing).slice(0,48))}</div>`:''}</td>
+    <td><div>${esc(r.contact_name || r.owner_name || '')}</div>${r.contact_phone || r.contact_email
+      ? `<div class="rd-has-contact">${esc(r.contact_phone || r.contact_email)}</div>`
+      : (r.owner_mailing && !/^\s*$/.test(r.owner_mailing) ? `<div class="cell-sub">${esc(String(r.owner_mailing).slice(0,48))}</div>`:'')}
+      ${r.last_touch ? `<div class="cell-sub">${esc(r.last_touch)} · ${esc(timeAgo(r.last_touch_at))}</div>` : ''}${r.next_followup ? `<div class="cell-sub ${r.next_followup<=new Date().toLocaleDateString('en-CA')?'tx-clay':''}">Follow up ${esc(fmtDate(r.next_followup))}</div>`:''}</td>
     <td><div class="rd-why">${esc(reasons[0]||r.lead_kind||'')}</div>${reasons.length>1?`<div class="cell-sub">+${reasons.length-1} more</div>`:''}</td>
     <td class="cell-sub">${esc(radarSize(r))}</td>
     <td style="text-align:right;">${r.assessed_value ? esc(money(r.assessed_value)) : ''}</td>
@@ -227,9 +235,13 @@ async function radarOpen(id){
   RADAR.open = id;
   document.querySelectorAll('.rd-row').forEach(tr=> tr.classList.toggle('sel', tr.dataset.id===id));
   let r = (RADAR.rows||[]).find(x=>x.id===id);
-  const { data } = await supabaseClient.from('leads').select('*').eq('id', id).maybeSingle();
+  const [{ data }, touchesRes] = await Promise.all([
+    supabaseClient.from('leads').select('*').eq('id', id).maybeSingle(),
+    supabaseClient.from('lead_touches').select('*').eq('lead_id', id).order('created_at', { ascending:false }).limit(30),
+  ]);
   if(data) r = data;
   if(!r) return;
+  const touches = touchesRes && !touchesRes.error ? (touchesRes.data||[]) : [];
   const reasons = radarReasons(r);
   const addr = r.address ? `${r.address}, ${r.municipality||''}, WI` : '';
   const assessor = r.source_url && /^https?:/.test(r.source_url) ? r.source_url : '';
@@ -240,6 +252,8 @@ async function radarOpen(id){
     ['Assessed', r.assessed_value ? money(r.assessed_value) : ''], ['Owned for', r.years_held ? Math.round(r.years_held)+' years' : ''],
     ['Found', timeAgo(r.created_at)],
   ].filter(([,v])=>v!==null && v!==undefined && v!=='');
+  const hasContact = !!(r.contact_phone || r.contact_phone2 || r.contact_email);
+  const tel = p => `<a href="tel:${esc(String(p).replace(/[^\d+]/g,''))}" class="rd-tel">${esc(p)}</a>`;
   const root = document.getElementById('modalRoot');
   root.innerHTML = `
     <div class="rd-drawer-bg"></div>
@@ -254,6 +268,49 @@ async function radarOpen(id){
         <div style="display:flex;align-items:flex-start;gap:10px;">${radarScoreHtml(r.confidence_score)}<button class="modal-close" aria-label="Close">&times;</button></div>
       </div>
       <div class="rd-d-body">
+        <section class="rd-contact ${hasContact?'':'empty'}">
+          <div class="rd-c-head"><h4>Owner contact</h4>${hasContact ? `<button class="btn outline sm" id="rdEditContact">Edit</button>` : ''}</div>
+          ${r.do_not_contact ? `<div class="rd-dnc">Marked do not contact${r.last_touch?` (${esc(r.last_touch)})`:''}. <button class="btn outline sm" id="rdUndoDnc">Undo</button></div>` : ''}
+          <div id="rdContactView">${hasContact ? `
+            ${r.contact_name ? `<div class="rd-c-name">${esc(r.contact_name)}${r.contact_title?` <span class="cell-sub">· ${esc(r.contact_title)}</span>`:''}</div>` : ''}
+            <div class="rd-c-lines">
+              ${r.contact_phone ? `<div>${tel(r.contact_phone)}</div>` : ''}
+              ${r.contact_phone2 ? `<div>${tel(r.contact_phone2)} <span class="cell-sub">alt</span></div>` : ''}
+              ${r.contact_email ? `<div><a href="mailto:${esc(r.contact_email)}">${esc(r.contact_email)}</a></div>` : ''}
+            </div>
+            ${r.contact_source ? `<div class="cell-sub">From ${esc(r.contact_source)}</div>` : ''}
+            ${r.do_not_contact ? '' : `<div class="rd-c-actions">
+              ${r.contact_phone ? `<a class="btn gold sm" href="tel:${esc(String(r.contact_phone).replace(/[^\d+]/g,''))}" id="rdCallBtn">Call ${esc(r.contact_phone)}</a>` : ''}
+              ${r.contact_email ? `<button class="btn ${r.contact_phone?'outline':'gold'} sm" id="rdEmailBtn">Write email in Outlook</button>` : ''}
+            </div>`}`
+          : `<p class="cell-sub" style="margin:0 0 10px;">No phone or email yet. Look the owner up in CoStar and add it here, or bring in a whole CoStar export with <b>Import CoStar contacts</b>.</p>
+             <button class="btn gold sm" id="rdEditContact">Add contact info</button>`}</div>
+          <div id="rdContactForm" hidden>
+            <div class="form-grid">
+              <label>Contact name<input type="text" id="rc_name" value="${esc(r.contact_name||'')}" placeholder="Who to ask for"></label>
+              <label>Title<input type="text" id="rc_title" value="${esc(r.contact_title||'')}" placeholder="Owner, manager…"></label>
+              <label>Phone<input type="tel" id="rc_phone" value="${esc(r.contact_phone||'')}"></label>
+              <label>Other phone<input type="tel" id="rc_phone2" value="${esc(r.contact_phone2||'')}"></label>
+              <label class="full">Email<input type="email" id="rc_email" value="${esc(r.contact_email||'')}"></label>
+              <label class="full">Where it's from<input type="text" id="rc_source" value="${esc(r.contact_source||'CoStar')}"></label>
+            </div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px;">
+              <button class="btn outline sm" id="rcCancel">Cancel</button><button class="btn gold sm" id="rcSave">Save contact</button>
+            </div>
+          </div>
+        </section>
+
+        ${hasContact && !r.do_not_contact ? `
+        <section>
+          <h4>Log a call</h4>
+          <div class="rd-outcomes">${['No answer','Left voicemail','Talked','Interested','Not interested','Wrong number','Do not contact'].map(o=>`<button class="rd-out" data-o="${o}">${o}</button>`).join('')}</div>
+          <div class="rd-log-row">
+            <input type="text" id="rdLogNote" placeholder="What happened? (optional)">
+            <label class="cell-sub">Follow up <input type="date" id="rdLogDate" value="${esc(r.next_followup||'')}"></label>
+          </div>
+          <div class="rd-quick">${[[2,'2 days'],[7,'1 week'],[30,'1 month'],[90,'3 months']].map(([d,l])=>`<button data-d="${d}">${l}</button>`).join('')}</div>
+        </section>` : ''}
+
         <h4>Why it's here</h4>
         <ul class="rd-reasons">${(reasons.length?reasons:[r.snippet||'—']).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>
         ${isNews && r.snippet ? `<p class="cell-sub">${esc(r.snippet)}</p>` : ''}
@@ -270,16 +327,21 @@ async function radarOpen(id){
           ? `${avatarHtml(r.owner_email, 24)} <span>Claimed by ${esc(personName(r.owner_email))}</span>${r.owner_email.toLowerCase()===currentUserEmail().toLowerCase()?` <button class="btn outline sm" id="rdUnclaim">Release</button>`:''}`
           : `<button class="btn outline sm" id="rdClaim">Claim this lead</button> <span class="cell-sub">so the team knows you're working it</span>`}</div>
         <h4>Notes</h4>
-        <textarea id="rdNotes" rows="3" placeholder="Called, left a message…">${esc(r.notes||'')}</textarea>
+        <textarea id="rdNotes" rows="3" placeholder="Anything the team should know">${esc(r.notes||'')}</textarea>
         <div style="display:flex;gap:8px;justify-content:space-between;margin-top:10px;">
           <button class="btn outline sm" id="rdSaveNotes">Save notes</button>
-          ${r.status==='Converted' ? `<span class="cell-sub">Already added as a contact</span>` : `<button class="btn gold sm" id="rdConvert">Add owner as a contact</button>`}
+          ${r.status==='Converted' ? `<span class="cell-sub">Already added as a contact</span>` : `<button class="btn outline sm" id="rdConvert">Add owner to Prospects</button>`}
         </div>
+        <h4>History</h4>
+        <div class="rd-history">${touches.length ? touches.map(t=>`
+          <div class="rd-h-row">${avatarHtml(t.by_email, 20)}<div><b>${esc(t.kind)}${t.outcome?` — ${esc(t.outcome)}`:''}</b>${t.note?`<div>${esc(t.note)}</div>`:''}<div class="cell-sub">${esc(personName(t.by_email))} · ${esc(fmtDateTime(t.created_at))}</div></div></div>`).join('')
+          : `<div class="cell-sub">No calls or emails logged yet.</div>`}</div>
       </div>
     </aside>`;
   const close = ()=>{ root.innerHTML=''; RADAR.open = null; document.querySelectorAll('.rd-row.sel').forEach(tr=>tr.classList.remove('sel')); };
   root.querySelector('.modal-close').onclick = close;
   root.querySelector('.rd-drawer-bg').onclick = close;
+  const $ = sel => root.querySelector(sel);
   const save = async (patch, msg)=>{
     const { error } = await supabaseClient.from('leads').update(patch).eq('id', id);
     if(error){ toast("Couldn't save: " + error.message); return false; }
@@ -287,18 +349,289 @@ async function radarOpen(id){
     await radarLoad(true); radarOpen(id); return true;
   };
   root.querySelectorAll('#rdDStatus [data-s]').forEach(b=> b.onclick = ()=> save({ status:b.dataset.s }, b.dataset.s==='Dismissed' ? 'Dismissed — it won\'t show in open leads' : 'Status saved'));
-  const claim = root.querySelector('#rdClaim'); if(claim) claim.onclick = ()=> save({ owner_email: currentUserEmail().toLowerCase(), status: r.status==='New' ? 'Reviewed' : r.status }, 'Claimed');
-  const unclaim = root.querySelector('#rdUnclaim'); if(unclaim) unclaim.onclick = ()=> save({ owner_email: null }, 'Released');
-  root.querySelector('#rdSaveNotes').onclick = ()=> save({ notes: document.getElementById('rdNotes').value.trim() || null }, 'Notes saved');
-  const conv = root.querySelector('#rdConvert');
+  if($('#rdClaim')) $('#rdClaim').onclick = ()=> save({ owner_email: currentUserEmail().toLowerCase(), status: r.status==='New' ? 'Reviewed' : r.status }, 'Claimed');
+  if($('#rdUnclaim')) $('#rdUnclaim').onclick = ()=> save({ owner_email: null }, 'Released');
+  $('#rdSaveNotes').onclick = ()=> save({ notes: $('#rdNotes').value.trim() || null }, 'Notes saved');
+  if($('#rdUndoDnc')) $('#rdUndoDnc').onclick = ()=> save({ do_not_contact:false }, 'Back on the contact list');
+
+  // contact edit
+  if($('#rdEditContact')) $('#rdEditContact').onclick = ()=>{ $('#rdContactView').hidden = true; $('#rdContactForm').hidden = false; $('#rc_name').focus(); };
+  $('#rcCancel').onclick = ()=>{ $('#rdContactView').hidden = false; $('#rdContactForm').hidden = true; };
+  $('#rcSave').onclick = ()=>{
+    const v = k => $('#rc_'+k).value.trim() || null;
+    const patch = { contact_name:v('name'), contact_title:v('title'), contact_phone:v('phone'), contact_phone2:v('phone2'), contact_email:v('email'), contact_source:v('source') };
+    if(patch.contact_email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(patch.contact_email)){ toast('That email address doesn\'t look right'); return; }
+    patch.has_contact = !!(patch.contact_phone || patch.contact_phone2 || patch.contact_email);
+    if(!r.owner_email && patch.has_contact) patch.owner_email = currentUserEmail().toLowerCase();
+    save(patch, 'Contact saved');
+  };
+
+  // call logging
+  const dateEl = $('#rdLogDate');
+  root.querySelectorAll('.rd-quick [data-d]').forEach(b=> b.onclick = ()=>{
+    const d = new Date(); d.setDate(d.getDate() + Number(b.dataset.d)); dateEl.value = d.toLocaleDateString('en-CA');
+    root.querySelectorAll('.rd-quick button').forEach(x=>x.classList.toggle('on', x===b));
+  });
+  root.querySelectorAll('.rd-out').forEach(b=> b.onclick = async ()=>{
+    const outcome = b.dataset.o;
+    const note = $('#rdLogNote').value.trim();
+    let follow = dateEl ? dateEl.value : '';
+    if(!follow && ['No answer','Left voicemail'].includes(outcome)){ const d = new Date(); d.setDate(d.getDate()+3); follow = d.toLocaleDateString('en-CA'); }
+    await radarLogTouch(r, 'Call', outcome, note, follow);
+  });
+  if($('#rdEmailBtn')) $('#rdEmailBtn').onclick = ()=> openRadarEmail(r);
+
+  const conv = $('#rdConvert');
   if(conv) conv.onclick = ()=>{
-    const lead = Object.assign(leadFromRow(r), { author: r.owner_name || '', locationText: addr || r.location_text || '' });
+    const lead = Object.assign(leadFromRow(r), { author: r.contact_name || r.owner_name || '', locationText: addr || r.location_text || '', contactPhone: r.contact_phone || '' });
     if(!PROPERTY_TYPES.includes(lead.propertyTypeGuess)) lead.propertyTypeGuess = radarPropertyType(r.property_type_guess);
-    lead.snippet = [reasons.join('\n'), r.owner_mailing ? 'Owner mailing: '+r.owner_mailing : ''].filter(Boolean).join('\n');
+    lead.snippet = [reasons.join('\n'), r.owner_name && r.contact_name ? 'Owner: '+r.owner_name : '', r.contact_email ? 'Email: '+r.contact_email : '', r.owner_mailing ? 'Owner mailing: '+r.owner_mailing : ''].filter(Boolean).join('\n');
     lead.signalType = /Buyer/.test(r.lead_kind||'') ? 'Buy' : 'Sell';
     openConvertLeadModal(lead);
   };
 }
+
+/* Record a call or email on the lead and move it along. */
+async function radarLogTouch(r, kind, outcome, note, follow){
+  const ins = await supabaseClient.from('lead_touches').insert({ lead_id: r.id, kind, outcome, note: note || null, by_email: currentUserEmail().toLowerCase() });
+  if(ins.error){ toast("Couldn't log it: " + ins.error.message); return; }
+  const patch = { last_touch: kind==='Email' ? 'Emailed' : outcome, last_touch_at: new Date().toISOString(), touch_count: (r.touch_count||0) + 1, next_followup: follow || null };
+  if(['Left voicemail','Talked','Interested'].includes(outcome) || kind==='Email') patch.status = 'Contacted';
+  if(outcome==='Not interested') patch.status = 'Dismissed';
+  if(outcome==='Do not contact'){ patch.do_not_contact = true; patch.status = 'Dismissed'; patch.next_followup = null; }
+  if(outcome==='Wrong number'){ patch.contact_phone = r.contact_phone2 || null; patch.contact_phone2 = null; patch.has_contact = !!(r.contact_phone2 || r.contact_email); }
+  if(!r.owner_email) patch.owner_email = currentUserEmail().toLowerCase();
+  if(note) patch.notes = [r.notes, `${new Date().toLocaleDateString('en-US')} ${kind} — ${outcome}: ${note}`].filter(Boolean).join('\n');
+  const { error } = await supabaseClient.from('leads').update(patch).eq('id', r.id);
+  if(error){ toast("Couldn't save: " + error.message); return; }
+  if(follow && typeof currentUserId==='function' && !patch.do_not_contact){
+    await supabaseClient.from('todos').insert({ user_id: currentUserId(), title: `Follow up: ${r.contact_name || r.owner_name || ''} — ${r.address || r.title || ''}`.slice(0,200), due_date: follow });
+  }
+  toast(follow && !patch.do_not_contact ? `Logged — follow-up on your To-Do for ${fmtDate(follow)}` : 'Logged');
+  await radarLoad(true); radarOpen(r.id);
+}
+
+/* ---------------- email drafts ---------------- */
+function radarSignature(){
+  const p = (typeof myProfile==='function' && myProfile()) || {};
+  const email = currentUserEmail();
+  const name = p.display_name || (typeof personName==='function' ? personName(email) : email);
+  return [name, p.title || 'Commercial Real Estate', 'NAI Pfefferle', p.phone, email].filter(Boolean).join('\n');
+}
+function radarEmailTemplates(r){
+  const first = (r.contact_name||'').trim().split(/\s+/)[0];
+  const hi = first ? `Hi ${first},` : 'Hello,';
+  const prop = r.address ? `${titleCase(r.address)}${r.municipality ? ' in '+titleCase(r.municipality) : ''}` : 'your property';
+  const type = String(r.property_type_guess||'').toLowerCase().replace(/ \/ /g,'/') || 'commercial';
+  const sig = radarSignature();
+  const out = "\n\nIf you'd rather I not reach out again, just reply and let me know.";
+  const t = [];
+  t.push({ key:'value', label:'What is it worth today', subject:`${r.address ? titleCase(r.address) : 'Your property'} — quick question`,
+    body:`${hi}\n\nI'm a commercial broker with NAI Pfefferle and I work a lot of ${type} properties around ${titleCase(r.municipality||'the Milwaukee area')}. I wanted to reach out about ${prop}.\n\nValues have moved quite a bit over the last couple of years, and I've got buyers actively looking in the area. Would you be open to a quick call? I'm happy to put together a no-cost opinion of value so you know where things stand, whether you're thinking about selling or not.\n\nThanks,\n${sig}${out}` });
+  if(/owner-user/.test(r.lead_kind||'')) t.push({ key:'olu', label:'Owner-user: sell, lease back or move', subject:`Your building at ${r.address ? titleCase(r.address) : 'your location'}`,
+    body:`${hi}\n\nI'm a commercial broker with NAI Pfefferle. I noticed your business owns and occupies ${prop}, and I wanted to reach out.\n\nA lot of owner-users I work with are looking at options right now — selling and leasing the building back to free up cash, moving into something that fits better, or just knowing what the real estate is worth. If any of that is on your radar, I'd be glad to talk it through.\n\nWould you have 15 minutes this week or next?\n\nThanks,\n${sig}${out}` });
+  if(/Development/.test(r.lead_kind||'')) t.push({ key:'land', label:'Land / development site', subject:`Your land${r.address ? ' at '+titleCase(r.address) : ''}`,
+    body:`${hi}\n\nI'm a commercial broker with NAI Pfefferle. I'm working with developers and users looking for sites in ${titleCase(r.municipality||'the area')}, and your land${r.acres ? ` (about ${Math.round(r.acres*10)/10} acres)` : ''} came up.\n\nWould you consider selling, or a ground lease or joint venture if the right group came along? Happy to share what similar sites have been going for.\n\nThanks,\n${sig}${out}` });
+  if(/Buyer/.test(r.lead_kind||'')) t.push({ key:'buyer', label:'Active buyer: off-market deals', subject:'Off-market opportunities in Milwaukee',
+    body:`${hi}\n\nI'm a commercial broker with NAI Pfefferle. I saw you've been active buying ${type} properties in Milwaukee and wanted to introduce myself.\n\nI come across off-market opportunities regularly. If you tell me what you're looking for — size, area, price range — I'll send over anything that fits before it hits the market.\n\nThanks,\n${sig}${out}` });
+  if(String(r.property_key||'').startsWith('NEWS|')) t.push({ key:'news', label:'In the news: space needs', subject:'Saw the news — congrats',
+    body:`${hi}\n\nI saw the recent news about your company and wanted to reach out. I'm a commercial broker with NAI Pfefferle, and I help companies in the Milwaukee and Waukesha area find, lease and sell space.\n\nIf the move or growth means you'll need more (or different) space, I'd be glad to help line up options.\n\nThanks,\n${sig}${out}` });
+  t.push({ key:'follow', label:'Follow-up after a call or voicemail', subject:`Following up — ${r.address ? titleCase(r.address) : 'your property'}`,
+    body:`${hi}\n\nThanks for your time${r.last_touch==='Left voicemail' ? ' — I left you a voicemail earlier' : ' today'}. As mentioned, I'm with NAI Pfefferle and work a lot of ${type} properties in the area.\n\nWhenever it's convenient, I'm happy to put together numbers on ${prop} or just answer questions. Best way to reach me is below.\n\nThanks,\n${sig}${out}` });
+  return t;
+}
+function titleCase(s){ return String(s||'').toLowerCase().replace(/\b([a-z])/g, c=>c.toUpperCase()).replace(/\b(Llc|Inc|Lp|Wi|N|S|E|W|Ne|Nw|Se|Sw)\b/g, m=>m.toUpperCase()); }
+function openRadarEmail(r){
+  const temps = radarEmailTemplates(r);
+  const pickKey = /owner-user/.test(r.lead_kind||'') ? 'olu' : /Development/.test(r.lead_kind||'') ? 'land' : /Buyer/.test(r.lead_kind||'') ? 'buyer'
+    : String(r.property_key||'').startsWith('NEWS|') ? 'news' : r.touch_count ? 'follow' : 'value';
+  const start = temps.find(t=>t.key===pickKey) || temps[0];
+  const root = document.getElementById('modalRoot');
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-overlay rd-email-modal';
+  wrap.innerHTML = `
+    <div class="modal" style="max-width:640px;">
+      <div class="modal-head"><h3>Email ${esc(r.contact_name || r.owner_name || '')}</h3><button class="modal-close">&times;</button></div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <label class="full">Start from<select id="re_t">${temps.map(t=>`<option value="${t.key}" ${t===start?'selected':''}>${esc(t.label)}</option>`).join('')}</select></label>
+          <label class="full">To<input type="email" id="re_to" value="${esc(r.contact_email||'')}"></label>
+          <label class="full">Subject<input type="text" id="re_s" value="${esc(start.subject)}"></label>
+          <label class="full">Message<textarea id="re_b" rows="14">${esc(start.body)}</textarea></label>
+        </div>
+        <p class="cell-sub" style="margin:8px 0 0;">Opens a draft in Outlook so you can review it and hit send yourself. It's logged on the lead as an email.</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn outline" id="re_app">Open in Outlook app</button>
+        <button class="btn gold" id="re_web">Open in Outlook</button>
+      </div>
+    </div>`;
+  root.appendChild(wrap);
+  const close = ()=> wrap.remove();
+  wrap.querySelector('.modal-close').onclick = close;
+  wrap.addEventListener('click', e=>{ if(e.target===wrap) close(); });
+  wrap.querySelector('#re_t').onchange = e=>{ const t = temps.find(x=>x.key===e.target.value); wrap.querySelector('#re_s').value = t.subject; wrap.querySelector('#re_b').value = t.body; };
+  const go = async (web)=>{
+    const to = wrap.querySelector('#re_to').value.trim(), subject = wrap.querySelector('#re_s').value, body = wrap.querySelector('#re_b').value;
+    const url = web
+      ? `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+      : `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    window.open(url, web ? '_blank' : '_self');
+    close();
+    const d = new Date(); d.setDate(d.getDate()+5);
+    await radarLogTouch(r, 'Email', subject.slice(0,120), '', r.next_followup || d.toLocaleDateString('en-CA'));
+  };
+  wrap.querySelector('#re_web').onclick = ()=> go(true);
+  wrap.querySelector('#re_app').onclick = ()=> go(false);
+}
+
+/* ---------------- CoStar import ---------------- */
+const STREET_TYPES = { STREET:'ST', ST:'ST', AVENUE:'AV', AVE:'AV', AV:'AV', ROAD:'RD', RD:'RD', DRIVE:'DR', DR:'DR', BOULEVARD:'BL', BLVD:'BL', BL:'BL',
+  LANE:'LN', LN:'LN', LA:'LN', COURT:'CT', CT:'CT', PLACE:'PL', PL:'PL', PARKWAY:'PKWY', PKWY:'PKWY', PK:'PKWY', TERRACE:'TER', TER:'TER', TR:'TER',
+  CIRCLE:'CIR', CIR:'CIR', CR:'CIR', WAY:'WAY', WA:'WAY', HIGHWAY:'HWY', HWY:'HWY', TRAIL:'TRL', TRL:'TRL', SQUARE:'SQ', SQ:'SQ', PIKE:'PIKE' };
+const DIRS = { NORTH:'N', SOUTH:'S', EAST:'E', WEST:'W', N:'N', S:'S', E:'E', W:'W' };
+function normAddr(a){
+  let s = String(a||'').toUpperCase().replace(/[.,#]/g,' ').replace(/\b(SUITE|STE|UNIT|APT|BLDG|FL)\b.*$/,'').replace(/\s+/g,' ').trim();
+  s = s.replace(/^(\d+)[A-Z]?\s*-\s*\d+[A-Z]?\b/, '$1');          // 1200-1220 W MAIN → 1200 W MAIN
+  const parts = s.split(' ').map(w=>DIRS[w] || STREET_TYPES[w] || w);
+  if(parts.length>2 && Object.values(STREET_TYPES).includes(parts[parts.length-1])) parts.pop();
+  return parts.join(' ');
+}
+function normCity(c){ return String(c||'').toUpperCase().replace(/^(CITY|VILLAGE|TOWN) OF /,'').replace(/[^A-Z ]/g,'').trim(); }
+function normParcel(p){ return String(p||'').toUpperCase().replace(/[^A-Z0-9]/g,''); }
+
+const COSTAR_FIELDS = [
+  ['address','Property address',[/^property address$/i,/^address$/i,/street address/i,/address/i]],
+  ['city','City',[/^city$/i,/property city/i,/city/i]],
+  ['parcel','Parcel number',[/parcel/i,/apn/i,/tax ?key/i]],
+  ['owner','Owner company',[/true owner name/i,/^owner name/i,/recorded owner name/i,/owner/i]],
+  ['name','Contact name',[/true owner contact$/i,/owner contact$/i,/contact name/i,/contact$/i]],
+  ['phone','Phone',[/true owner phone/i,/owner phone/i,/contact phone/i,/phone/i]],
+  ['email','Email',[/true owner email/i,/owner email/i,/contact email/i,/e-?mail/i]],
+];
+function openCostarImport(){
+  const root = document.getElementById('modalRoot');
+  root.innerHTML = `
+    <div class="modal-overlay">
+      <div class="modal" style="max-width:720px;">
+        <div class="modal-head"><h3>Import owner contacts from CoStar</h3><button class="modal-close">&times;</button></div>
+        <div class="modal-body" id="ci_body">
+          <ol class="rd-steps">
+            <li>In CoStar, search the properties you want (for example Milwaukee and Waukesha counties and your property types).</li>
+            <li>Export the results to Excel. Include the property address, city and parcel number, plus the true owner's name, contact, phone and email.</li>
+            <li>Drop the file here. The CRM matches each row to a radar property by parcel number, or by address and city, and fills in the owner's contact info.</li>
+          </ol>
+          <label class="rd-drop"><input type="file" id="ci_file" accept=".xlsx,.xls,.csv" hidden><b>Choose a CoStar export</b><span class="cell-sub">.xlsx or .csv</span></label>
+        </div>
+      </div>
+    </div>`;
+  const close = ()=> root.innerHTML = '';
+  root.querySelector('.modal-close').onclick = close;
+  root.querySelector('#ci_file').onchange = async e=>{
+    const f = e.target.files[0]; if(!f) return;
+    const body = root.querySelector('#ci_body');
+    body.innerHTML = `<p class="cell-sub">Reading ${esc(f.name)}…</p>`;
+    let rows;
+    try{
+      const wb = XLSX.read(await f.arrayBuffer(), { type:'array' });
+      const grid = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header:1, defval:'', raw:false });
+      const hi = grid.findIndex(r=> r.filter(c=>String(c).trim()).length>=3 && r.some(c=>/address/i.test(c)));
+      if(hi<0) throw new Error("Couldn't find a header row with an address column");
+      const head = grid[hi].map(h=>String(h).trim());
+      rows = grid.slice(hi+1).filter(r=>r.some(c=>String(c).trim())).map(r=>Object.fromEntries(head.map((h,i)=>[h, String(r[i]??'').trim()])));
+      costarMapStep(body, head, rows, close);
+    }catch(err){ body.innerHTML = `<p>That file couldn't be read: ${esc(err.message)}</p>`; }
+  };
+}
+function costarMapStep(body, head, rows, close){
+  const used = new Set();
+  const guess = {};
+  COSTAR_FIELDS.forEach(([k,,res])=>{
+    for(const re of res){ const h = head.find(x=>re.test(x) && !used.has(x)); if(h){ guess[k]=h; used.add(h); break; } }
+  });
+  body.innerHTML = `
+    <p style="margin-top:0;"><b>${rows.length.toLocaleString()}</b> rows found. Check that each field points at the right column.</p>
+    <div class="form-grid">${COSTAR_FIELDS.map(([k,label])=>`<label>${esc(label)}<select data-f="${k}"><option value="">— not in this file —</option>${head.map(h=>`<option ${guess[k]===h?'selected':''}>${esc(h)}</option>`).join('')}</select></label>`).join('')}</div>
+    <label class="rd-mine" style="margin-top:12px;"><input type="checkbox" id="ci_over"> Replace contact info that's already on a lead</label>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;"><button class="btn gold" id="ci_match">Match to radar properties</button></div>`;
+  body.querySelector('#ci_match').onclick = async ()=>{
+    const map = {}; body.querySelectorAll('[data-f]').forEach(s=> map[s.dataset.f] = s.value);
+    if(!map.address && !map.parcel){ toast('Pick the address or parcel column'); return; }
+    if(!map.phone && !map.email && !map.name){ toast('Pick at least the phone, email or contact column'); return; }
+    const over = body.querySelector('#ci_over').checked;
+    body.innerHTML = `<p class="cell-sub">Matching against the radar…</p>`;
+    await costarMatch(body, rows, map, over, close);
+  };
+}
+async function costarMatch(body, rows, map, over, close){
+  let leads = [];
+  for(let from=0; from<20000; from+=1000){
+    const { data, error } = await supabaseClient.from('leads').select('id,address,municipality,property_key,has_contact,owner_email,contact_name,contact_phone,contact_email')
+      .eq('radar', true).not('address','is',null).order('id').range(from, from+999);
+    if(error){ body.innerHTML = `<p>Couldn't load the radar: ${esc(error.message)}</p>`; return; }
+    leads = leads.concat(data||[]); if(!data || data.length<1000) break;
+  }
+  const byParcel = new Map(), byAddrCity = new Map(), byAddr = new Map();
+  leads.forEach(l=>{
+    const key = String(l.property_key||''); const tk = key.slice(key.indexOf('|')+1);
+    if(tk) byParcel.set(normParcel(tk), l);
+    const a = normAddr(l.address); if(!a) return;
+    byAddrCity.set(a+'|'+normCity(l.municipality), l);
+    byAddr.set(a, byAddr.has(a) ? null : l);   // null = more than one, don't guess
+  });
+  const get = (row,k)=> map[k] ? String(row[map[k]]||'').trim() : '';
+  const matches = [], unmatched = []; let kept = 0;
+  const cleanPhone = p => { const d = p.replace(/\D/g,''); return d.length===11 && d[0]==='1' ? `(${d.slice(1,4)}) ${d.slice(4,7)}-${d.slice(7)}` : d.length===10 ? `(${d.slice(0,3)}) ${d.slice(3,6)}-${d.slice(6)}` : p; };
+  rows.forEach(row=>{
+    const phone = cleanPhone(get(row,'phone')), email = get(row,'email').toLowerCase(), name = get(row,'name');
+    if(!phone && !email && !name){ return; }
+    let l = null;
+    if(map.parcel && get(row,'parcel')) l = byParcel.get(normParcel(get(row,'parcel'))) || null;
+    if(!l && map.address){ const a = normAddr(get(row,'address')); l = byAddrCity.get(a+'|'+normCity(get(row,'city'))) || byAddr.get(a) || null; }
+    if(!l){ unmatched.push(row); return; }
+    const already = !!(l.contact_phone || l.contact_email);
+    if(already && !over){ kept++; return; }
+    matches.push({ lead:l, patch:{ contact_name: name || l.contact_name || null, contact_phone: phone || null, contact_email: /@/.test(email) ? email : null,
+      contact_title: get(row,'owner') && name ? get(row,'owner') : null, contact_source:`CoStar (${new Date().toLocaleDateString('en-US')})` } });
+  });
+  const seen = new Set(); const uniq = matches.filter(m=> !seen.has(m.lead.id) && seen.add(m.lead.id));
+  uniq.forEach(m=> m.patch.has_contact = !!(m.patch.contact_phone || m.patch.contact_email));
+  const withPhone = uniq.filter(m=>m.patch.contact_phone).length, withEmail = uniq.filter(m=>m.patch.contact_email).length;
+  body.innerHTML = `
+    <div class="rd-import-sum">
+      <div><span>${uniq.length.toLocaleString()}</span>radar properties get contact info</div>
+      <div><span>${withPhone.toLocaleString()}</span>with a phone</div>
+      <div><span>${withEmail.toLocaleString()}</span>with an email</div>
+      <div><span>${unmatched.length.toLocaleString()}</span>rows not on the radar</div>
+    </div>
+    ${kept ? `<p class="cell-sub">${kept.toLocaleString()} matched leads already had contact info, so they were left alone. Tick "Replace contact info" on the last step to overwrite them.</p>` : ''}
+    <p class="cell-sub">Rows not on the radar are CoStar properties the radar didn't flag. You can download them as a separate call list.</p>
+    <div style="display:flex;justify-content:space-between;gap:8px;margin-top:14px;">
+      <button class="btn outline" id="ci_un" ${unmatched.length?'':'disabled'}>Download rows not on the radar</button>
+      <button class="btn gold" id="ci_go" ${uniq.length?'':'disabled'}>Add contact info to ${uniq.length.toLocaleString()} leads</button>
+    </div>`;
+  body.querySelector('#ci_un').onclick = ()=>{
+    const head = Object.keys(unmatched[0]||{});
+    const cell = v=>{ v = v==null ? '' : String(v); return /[",\n]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; };
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([[head.map(cell).join(',')].concat(unmatched.map(r=>head.map(h=>cell(r[h])).join(','))).join('\n')], { type:'text/csv' }));
+    a.download = 'costar-not-on-radar.csv'; a.click();
+  };
+  body.querySelector('#ci_go').onclick = async ()=>{
+    const btn = body.querySelector('#ci_go'); btn.disabled = true;
+    let done = 0, failed = 0;
+    for(let i=0; i<uniq.length; i+=8){
+      await Promise.all(uniq.slice(i, i+8).map(async m=>{
+        const { error } = await supabaseClient.from('leads').update(m.patch).eq('id', m.lead.id);
+        if(error) failed++; else done++;
+      }));
+      btn.textContent = `Saving… ${done.toLocaleString()} of ${uniq.length.toLocaleString()}`;
+    }
+    toast(`Added contact info to ${done.toLocaleString()} leads${failed?` (${failed} failed)`:''}`);
+    close(); RADAR.group = 'ready'; RADAR.page = 0; renderLeadFinder();
+  };
+}
+
 function radarPropertyType(t){
   t = String(t||'').toLowerCase();
   const pick = (re)=> PROPERTY_TYPES.find(p=>re.test(p.toLowerCase()));
