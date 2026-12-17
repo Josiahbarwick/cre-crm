@@ -342,6 +342,13 @@ async function radarOpen(id){
   root.querySelector('.modal-close').onclick = close;
   root.querySelector('.rd-drawer-bg').onclick = close;
   const $ = sel => root.querySelector(sel);
+  // Claimed by a teammate: everyone can look, only they work it.
+  if(r.owner_email && r.owner_email.toLowerCase() !== currentUserEmail().toLowerCase()){
+    $('.rd-d-body').insertAdjacentHTML('afterbegin', `<div class="lock-note">🔒 <b>${esc(personName(r.owner_email))}</b> is working this lead${r.last_touch?` (last: ${esc(r.last_touch)}, ${esc(timeAgo(r.last_touch_at))})`:''}. You can view it, but calls, notes and status are theirs.</div>`);
+    root.querySelectorAll('.rd-outcomes, .rd-log-row, .rd-quick, .rd-c-actions, #rdDStatus, #rdEditContact, #rdSaveNotes, #rdConvert').forEach(el=> el.hidden = true);
+    const logSec = $('.rd-outcomes'); if(logSec && logSec.closest('section')) logSec.closest('section').hidden = true;
+    $('#rdNotes').disabled = true;
+  }
   const save = async (patch, msg)=>{
     const { error } = await supabaseClient.from('leads').update(patch).eq('id', id);
     if(error){ toast("Couldn't save: " + error.message); return false; }
@@ -590,7 +597,8 @@ async function costarMatch(body, rows, map, over, close){
     if(!l && map.address){ const a = normAddr(get(row,'address')); l = byAddrCity.get(a+'|'+normCity(get(row,'city'))) || byAddr.get(a) || null; }
     if(!l){ unmatched.push(row); return; }
     const already = !!(l.contact_phone || l.contact_email);
-    if(already && !over){ kept++; return; }
+    const theirs = l.owner_email && l.owner_email.toLowerCase() !== currentUserEmail().toLowerCase();
+    if(theirs || (already && !over)){ kept++; return; }
     matches.push({ lead:l, patch:{ contact_name: name || l.contact_name || null, contact_phone: phone || null, contact_email: /@/.test(email) ? email : null,
       contact_title: get(row,'owner') && name ? get(row,'owner') : null, contact_source:`CoStar (${new Date().toLocaleDateString('en-US')})` } });
   });
@@ -604,7 +612,7 @@ async function costarMatch(body, rows, map, over, close){
       <div><span>${withEmail.toLocaleString()}</span>with an email</div>
       <div><span>${unmatched.length.toLocaleString()}</span>rows not on the radar</div>
     </div>
-    ${kept ? `<p class="cell-sub">${kept.toLocaleString()} matched leads already had contact info, so they were left alone. Tick "Replace contact info" on the last step to overwrite them.</p>` : ''}
+    ${kept ? `<p class="cell-sub">${kept.toLocaleString()} matched leads were left alone because they already had contact info or a teammate has claimed them. To overwrite ones you own, tick "Replace contact info" on the last step.</p>` : ''}
     <p class="cell-sub">Rows not on the radar are CoStar properties the radar didn't flag. You can download them as a separate call list.</p>
     <div style="display:flex;justify-content:space-between;gap:8px;margin-top:14px;">
       <button class="btn outline" id="ci_un" ${unmatched.length?'':'disabled'}>Download rows not on the radar</button>

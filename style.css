@@ -728,3 +728,22 @@ a.btn:hover, a.ghost-btn:hover { text-decoration: none; }
 .rd-import-sum span{display:block;font-size:20px;font-weight:600;color:var(--text);}
 .rd-email-modal{z-index:120;}
 .tx-clay{color:var(--clay);}
+
+/* ---------- Ownership + search ---------- */
+.lock-note{background:var(--amber-100);color:var(--text);border:1px solid rgba(214,173,98,.35);border-radius:9px;padding:10px 12px;font-size:13px;line-height:1.45;margin-bottom:14px;}
+.lock-ico{display:inline-flex;align-items:center;justify-content:center;width:30px;font-size:13px;opacity:.75;cursor:default;}
+.kcard.locked{cursor:pointer;opacity:.92;}
+.scope-seg button{font-size:12.5px;}
+.collab-pick{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+.collab-pick .cp-label{width:100%;font-size:12.5px;color:var(--text-dim);margin-bottom:2px;}
+.cp-chip{display:inline-flex !important;flex-direction:row !important;align-items:center;gap:6px;background:var(--surface-2);border:1px solid var(--border);border-radius:20px;padding:5px 11px !important;font-size:13px;cursor:pointer;}
+.cp-chip input{width:auto !important;margin:0;}
+.search-wrap{position:relative;}
+.search-drop{position:absolute;top:calc(100% + 6px);left:0;width:min(620px,92vw);max-height:70vh;overflow:auto;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.4);z-index:300;padding:6px;}
+.sd-h{font-size:11.5px;color:var(--text-faint);padding:8px 10px 4px;}
+.sd-item{display:flex;justify-content:space-between;gap:12px;width:100%;text-align:left;background:none;border:0;border-radius:8px;padding:8px 10px;color:var(--text);font:inherit;font-size:13.5px;cursor:pointer;}
+.sd-item:hover,.sd-item:focus{background:var(--surface-2);outline:none;}
+.sd-main{min-width:0;}
+.sd-side{font-size:12px;color:var(--text-dim);text-align:right;max-width:46%;}
+.sd-side.called{color:var(--amber);}
+.sd-empty{padding:14px 10px;color:var(--text-dim);font-size:13px;}

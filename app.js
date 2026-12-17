@@ -7,6 +7,7 @@ const TEAM_EMAIL_DOMAIN = 'naipfefferle.com';
 function currentUserEmail(){ return (currentUser && currentUser.email) || ''; }
 function currentUserId(){ return currentUser && currentUser.id; }
 
+let contactsCollabReady = false;
 let state = { profiles:[], projects:[], collabTasks:[], collabUpdates:[], contacts:[], deals:[], calls:[], activities:[], listings:[], listingInterests:[], todos:[], goals:[], marketComps:[], meetings:[], leads:[] };
 
 /* ---------- row <-> app object mappers ---------- */
@@ -14,13 +15,14 @@ function contactFromRow(r){
   return { id:r.id, name:r.name, company:r.company||'', phone:r.phone||'', email:r.email||'',
     propertyType:r.property_type||'', status:r.status||'Cold', source:r.source||'', address:r.address||'',
     notes:r.notes||'', nextFollowUp:r.next_follow_up||'', lastContactedAt:r.last_contacted_at||null,
-    transactionType:r.transaction_type||'', ownerEmail:r.owner_email||'', createdAt:r.created_at };
+    transactionType:r.transaction_type||'', ownerEmail:r.owner_email||'', collaborators:r.collaborators||[], createdAt:r.created_at };
 }
 function contactToRow(c){
   return { name:c.name, company:c.company||null, phone:c.phone||null, email:c.email||null,
     property_type:c.propertyType||null, status:c.status||'Cold', source:c.source||null, address:c.address||null,
     notes:c.notes||null, next_follow_up:c.nextFollowUp||null, last_contacted_at:c.lastContactedAt||null,
-    transaction_type:c.transactionType||null, owner_email:c.ownerEmail||null };
+    transaction_type:c.transactionType||null, owner_email:c.ownerEmail||null,
+    ...(contactsCollabReady && Array.isArray(c.collaborators) ? { collaborators:c.collaborators } : {}) };
 }
 function listingFromRow(r){
   return { id:r.id, address:r.address, listingType:r.listing_type||'Lease', propertyType:r.property_type||'',
@@ -180,6 +182,60 @@ function knownStaffEmails(){
   if(currentUserEmail()) set.add(currentUserEmail());
   return [...set].sort();
 }
+/* ---------- Ownership: everyone sees everything, you change only yours ---------- */
+function collaboratorsOf(item){ return (item && (item.collaborators || item.brokerEmails)) || []; }
+function canEditItem(item){
+  if(!item) return true;
+  const me = (currentUserEmail()||'').toLowerCase();
+  const owner = String(item.ownerEmail||'').toLowerCase();
+  return !owner || owner===me || collaboratorsOf(item).some(e=>String(e).toLowerCase()===me);
+}
+function teamEmails(){
+  const set = new Set(knownStaffEmails().map(e=>e.toLowerCase()));
+  (state.profiles||[]).forEach(p=>p.email && set.add(p.email.toLowerCase()));
+  return [...set].sort();
+}
+// "Mine & shared" vs "Everyone" per page, remembered on this device.
+const SCOPE = (()=>{ try{ return JSON.parse(localStorage.getItem('crmScope')||'{}'); }catch(e){ return {}; } })();
+function scopeOf(page){ return SCOPE[page] || 'mine'; }
+function inScope(item, page){
+  if(scopeOf(page)==='all') return true;
+  const me = (currentUserEmail()||'').toLowerCase();
+  return String(item.ownerEmail||'').toLowerCase()===me || collaboratorsOf(item).some(e=>String(e).toLowerCase()===me);
+}
+function scopeToggleHtml(page){
+  return `<div class="seg scope-seg" data-scope-page="${page}">
+    <button data-scope="mine" class="${scopeOf(page)==='mine'?'on':''}">Mine &amp; shared with me</button>
+    <button data-scope="all" class="${scopeOf(page)==='all'?'on':''}">Whole team</button></div>`;
+}
+document.addEventListener('click', e=>{
+  const b = e.target.closest('.scope-seg [data-scope]'); if(!b) return;
+  const page = b.closest('.scope-seg').dataset.scopePage;
+  SCOPE[page] = b.dataset.scope;
+  try{ localStorage.setItem('crmScope', JSON.stringify(SCOPE)); }catch(err){}
+  navigate();
+});
+// Search text, and phone numbers by their digits (4+ digits typed).
+function qHit(q, text, ...phones){
+  if(!q) return true;
+  if(String(text||'').toLowerCase().includes(q)) return true;
+  const d = q.replace(/\D/g,'');
+  return d.length>=4 && phones.some(p=>String(p||'').replace(/\D/g,'').includes(d));
+}
+function lockNoteHtml(item, what){
+  const others = collaboratorsOf(item).map(ownerLabel);
+  return `<div class="lock-note">🔒 This ${what} belongs to <b>${esc(ownerLabel(item.ownerEmail))}</b>${others.length?` (shared with ${esc(others.join(', '))})`:''}. You can view it; ask ${esc(ownerLabel(item.ownerEmail))} to add you if you need to make changes.</div>`;
+}
+// Reads the "Shared with" checkboxes on the contact form; undefined = leave as is.
+function readCollabPicker(){
+  const box = document.getElementById('f_collabs');
+  return box ? [...box.querySelectorAll('input:checked')].map(i=>i.value) : undefined;
+}
+function lastCallHtml(contactId){
+  const last = state.calls.filter(c=>c.contactId===contactId).sort((a,b)=>new Date(b.timestamp)-new Date(a.timestamp))[0];
+  return last ? `Last called by ${esc(ownerLabel(last.loggedBy))} · ${esc(timeAgo(last.timestamp))} · ${esc(last.outcome||'')}` : 'No calls logged yet';
+}
+
 function isToday(d){
   if(!d) return false;
   const a=new Date(d), b=new Date();
@@ -328,6 +384,7 @@ async function loadAllData(){
     </div></div>`;
     return false;
   }
+  contactsCollabReady = !!(contactsRes.data||[]).length && 'collaborators' in contactsRes.data[0];
   state.contacts = (contactsRes.data||[]).map(contactFromRow);
   state.deals = (dealsRes.data||[]).map(dealFromRow);
   state.calls = (callsRes.data||[]).map(callFromRow);
@@ -825,6 +882,7 @@ function renderProspects(){
       <div style="display:flex;gap:8px;">
         <label class="btn outline" for="csvImportInput" style="cursor:pointer;">Import from Spreadsheet</label>
         <input type="file" id="csvImportInput" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
+        ${scopeToggleHtml('prospects')}
         <button class="btn gold" id="addContactBtn">+ Add Contact</button>
       </div>
     </div>
@@ -872,18 +930,19 @@ function contactRowHtml(c){
     <tr data-id="${c.id}">
       <td class="cell-name cell-name-link" style="cursor:pointer;">${esc(c.name)}</td>
       <td>${esc(c.company||'—')}<div class="cell-sub">${esc(c.email||'')}</div></td>
-      <td>${esc(c.phone||'—')}</td>
+      <td>${esc(c.phone||'—')}${state.calls.some(x=>x.contactId===c.id)?`<div class="cell-sub">${lastCallHtml(c.id)}</div>`:''}</td>
       <td>${esc(c.propertyType||'—')}</td>
       <td>${txnBadge(c.transactionType)}</td>
       <td><span class="badge ${c.status.toLowerCase()}">${c.status}</span></td>
-      <td><span class="owner-tag" title="${esc(c.ownerEmail||'Unassigned')}"><span class="owner-dot">${esc(initials(ownerLabel(c.ownerEmail)))}</span>${esc(ownerLabel(c.ownerEmail))}</span></td>
+      <td><span class="owner-tag" title="${esc(c.ownerEmail||'Unassigned')}"><span class="owner-dot">${esc(initials(ownerLabel(c.ownerEmail)))}</span>${esc(ownerLabel(c.ownerEmail))}</span>${(c.collaborators||[]).length?`<div class="cell-sub">+ ${esc(c.collaborators.map(ownerLabel).join(', '))}</div>`:''}</td>
       <td>${c.nextFollowUp? fmtDate(c.nextFollowUp) : '—'}</td>
       <td>
         <div class="actions-cell">
           <button class="icon-btn callBtn" title="Call"><svg viewBox="0 0 24 24"><path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.2.2 2.4.6 3.6.1.4 0 .8-.3 1.1L6.6 10.8z"/></svg></button>
           <button class="icon-btn emailBtn" title="Draft Email"><svg viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2.7V17h14V6.7l-7 5.3-7-5.3zm.8-.7L12 10.5 17.2 6H5.8z"/></svg></button>
-          <button class="icon-btn editBtn" title="Edit"><svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg></button>
-          <button class="icon-btn delBtn" title="Delete"><svg viewBox="0 0 24 24"><path d="M6 7h12l-1 14H7L6 7zm3-3h6l1 2H8l1-2z"/></svg></button>
+          ${canEditItem(c) ? `<button class="icon-btn editBtn" title="Edit"><svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg></button>` : ''}
+          ${canEditItem({ ownerEmail:c.ownerEmail }) ? `<button class="icon-btn delBtn" title="Delete"><svg viewBox="0 0 24 24"><path d="M6 7h12l-1 14H7L6 7zm3-3h6l1 2H8l1-2z"/></svg></button>` : ''}
+          ${canEditItem(c) ? '' : `<span class="lock-ico" title="Belongs to ${esc(ownerLabel(c.ownerEmail))} — view only">🔒</span>`}
         </div>
       </td>
     </tr>
@@ -893,9 +952,9 @@ function contactRowHtml(c){
 function wireContactRow(tr){
   const id = tr.dataset.id;
   tr.querySelector('.cell-name-link').onclick = ()=>openContactViewModal(contactById(id));
-  tr.querySelector('.editBtn').onclick = ()=>openContactModal(contactById(id));
+  if(tr.querySelector('.editBtn')) tr.querySelector('.editBtn').onclick = ()=>openContactModal(contactById(id));
   tr.querySelector('.emailBtn').onclick = ()=>openEmailComposer(contactById(id));
-  tr.querySelector('.delBtn').onclick = async ()=>{
+  if(tr.querySelector('.delBtn')) tr.querySelector('.delBtn').onclick = async ()=>{
     if(confirm('Delete this contact? This cannot be undone.')){
       const { error } = await supabaseClient.from('contacts').delete().eq('id', id);
       if(error){ toast('Delete failed: '+error.message); return; }
@@ -919,7 +978,8 @@ function renderProspectsTable(){
     if(typeF && c.propertyType!==typeF) return false;
     if(txnF==='Unspecified' && c.transactionType) return false;
     if(txnF && txnF!=='Unspecified' && c.transactionType!==txnF) return false;
-    if(q && !(`${c.name} ${c.company} ${c.email} ${c.address}`.toLowerCase().includes(q))) return false;
+    if(q && !qHit(q, `${c.name} ${c.company} ${c.email} ${c.address}`, c.phone)) return false;
+    if(!q && !inScope(c,'prospects')) return false;
     return true;
   }).sort((a,b)=> new Date(b.createdAt) - new Date(a.createdAt));
 
@@ -1078,6 +1138,7 @@ function openContactModal(contact){
       address: document.getElementById('f_address').value.trim(),
       nextFollowUp: document.getElementById('f_followup').value,
       notes: document.getElementById('f_notes').value.trim(),
+      collaborators: readCollabPicker(),
     };
     const btn = document.getElementById('saveBtn');
     btn.disabled = true;
@@ -1128,7 +1189,8 @@ function renderColdCall(){
   view.className = 'view';
   const q = currentSearch.toLowerCase();
   let queue = state.contacts.filter(c=>c.status!=='Client' && c.status!=='Dead');
-  if(q) queue = queue.filter(c=>`${c.name} ${c.company} ${c.address}`.toLowerCase().includes(q));
+  if(q) queue = queue.filter(c=>qHit(q, `${c.name} ${c.company} ${c.address}`, c.phone));
+  else queue = queue.filter(c=>inScope(c,'coldcall'));
   queue.sort((a,b)=>{
     const aDue = a.nextFollowUp && isPastOrToday(a.nextFollowUp);
     const bDue = b.nextFollowUp && isPastOrToday(b.nextFollowUp);
@@ -1143,7 +1205,7 @@ function renderColdCall(){
   view.innerHTML = `
     <div class="page-head">
       <div><h1>Cold Call</h1><p>${queue.length} prospects in your calling queue</p></div>
-      <button class="btn gold" id="addContactBtn2">+ Add Prospect</button>
+      <div style="display:flex;gap:10px;align-items:center;">${scopeToggleHtml('coldcall')}<button class="btn gold" id="addContactBtn2">+ Add Prospect</button></div>
     </div>
     ${callGoalWidgetHtml()}
     <div class="coldcall-wrap">
@@ -1265,7 +1327,14 @@ function renderCallPanel(queue){
     coldCallActiveId = queue[(idx+1)%queue.length]?.id || null;
     renderColdCall();
   };
+  const head = panel.querySelector('.call-contact-head');
+  if(head) head.insertAdjacentHTML('afterend', `<div class="cell-sub" style="margin:-6px 0 12px;">${lastCallHtml(c.id)}</div>`);
+  if(!canEditItem(c)){
+    if(head) head.insertAdjacentHTML('afterend', lockNoteHtml(c, 'prospect'));
+    const lb = document.getElementById('logCallBtn'); lb.disabled = true; lb.textContent = `${ownerLabel(c.ownerEmail)}'s prospect — view only`;
+  }
   document.getElementById('logCallBtn').onclick = async ()=>{
+    if(!canEditItem(c)){ toast(`${ownerLabel(c.ownerEmail)} is working this prospect`); return; }
     if(!selectedOutcome){ toast('Pick a call outcome first'); return; }
     const notes = document.getElementById('callNotes').value.trim();
     const nextFollowUp = document.getElementById('nextFollowupInput').value;
@@ -1303,13 +1372,14 @@ function renderDeals(){
   view.className = 'view view-deals';
   const q = currentSearch.toLowerCase();
   let deals = state.deals;
-  if(q) deals = deals.filter(d=>`${d.title} ${d.propertyAddress}`.toLowerCase().includes(q));
+  if(q) deals = deals.filter(d=>{ const ct = contactById(d.contactId); return qHit(q, `${d.title} ${d.propertyAddress} ${ct?ct.name+' '+ct.company:''}`, ct&&ct.phone); });
+  else deals = deals.filter(d=>inScope(d,'deals'));
   const totalValue = deals.reduce((s,d)=>s+(Number(d.value)||0),0);
 
   view.innerHTML = `
     <div class="page-head">
       <div><h1>Deals Pipeline</h1><p>${deals.length} deals · ${fullMoney(totalValue)} total deal value</p></div>
-      <button class="btn gold" id="addDealBtn">+ Add Deal</button>
+      <div style="display:flex;gap:10px;align-items:center;">${scopeToggleHtml('deals')}<button class="btn gold" id="addDealBtn">+ Add Deal</button></div>
     </div>
     <div class="kanban" id="kanban">
       ${STAGES.map(stage=>{
@@ -1321,12 +1391,12 @@ function renderDeals(){
           <div class="kcol-body" data-stage="${esc(stage)}">
             ${inStage.map(d=>{
               const contact = contactById(d.contactId);
-              return `<div class="kcard" draggable="true" data-id="${d.id}">
+              return `<div class="kcard ${canEditItem(d)?'':'locked'}" draggable="${canEditItem(d)}" data-id="${d.id}">
                 <div class="kt">${esc(d.title)}</div>
                 <div class="kc">${esc(d.propertyAddress||'')}</div>
                 <div class="kv">${fullMoney(d.value)}</div>
                 <div class="kmeta"><span>${contact?esc(contact.name):'No contact'}</span><span>${d.closeDate?fmtDate(d.closeDate):''}</span></div>
-                <div class="owner-tag" style="margin-top:8px;" title="${esc(d.ownerEmail||'Unassigned')}"><span class="owner-dot">${esc(initials(ownerLabel(d.ownerEmail)))}</span>${esc(ownerLabel(d.ownerEmail))}</div>
+                <div class="owner-tag" style="margin-top:8px;" title="${esc(d.ownerEmail||'Unassigned')}"><span class="owner-dot">${esc(initials(ownerLabel(d.ownerEmail)))}</span>${esc(ownerLabel(d.ownerEmail))}${(d.brokerEmails||[]).filter(e=>e!==d.ownerEmail).length?` <span class="cell-sub">+${(d.brokerEmails||[]).filter(e=>e!==d.ownerEmail).length}</span>`:''}${canEditItem(d)?'':' <span title="View only">🔒</span>'}</div>
               </div>`;
             }).join('')}
           </div>
@@ -1359,6 +1429,7 @@ function renderDeals(){
       e.preventDefault();
       col.classList.remove('dragover');
       const deal = dealById(draggedDealId);
+      if(deal && !canEditItem(deal)){ toast(`That deal belongs to ${ownerLabel(deal.ownerEmail)} — ask them to add you as a broker on it`); return; }
       if(deal && deal.stage !== col.dataset.stage){
         const oldStage = deal.stage;
         const newStage = col.dataset.stage;
@@ -1734,13 +1805,14 @@ function renderListings(){
   }
   const q = currentSearch.toLowerCase();
   let listings = state.listings;
-  if(q) listings = listings.filter(l=>`${l.address}`.toLowerCase().includes(q));
+  if(q) listings = listings.filter(l=>qHit(q, `${l.address}`));
+  else listings = listings.filter(l=>inScope(l,'listings'));
   const activeCount = listings.filter(l=>l.status==='Active').length;
 
   view.innerHTML = `
     <div class="page-head">
       <div><h1>Active Listings</h1><p>${listings.length} properties tracked · ${activeCount} active</p></div>
-      <button class="btn gold" id="addListingBtn">+ Add Listing</button>
+      <div style="display:flex;gap:10px;align-items:center;">${scopeToggleHtml('listings')}<button class="btn gold" id="addListingBtn">+ Add Listing</button></div>
     </div>
     <div class="filters-row">
       <select id="filterListingStatus"><option value="">All statuses</option>${LISTING_STATUSES.map(s=>`<option value="${s}">${s}</option>`).join('')}</select>
@@ -1768,7 +1840,8 @@ function renderListingsTable(){
   const list = state.listings.filter(l=>{
     if(statusF && l.status!==statusF) return false;
     if(typeF && l.listingType!==typeF) return false;
-    if(q && !l.address.toLowerCase().includes(q)) return false;
+    if(q && !qHit(q, l.address, (contactById(l.ownerContactId||l.clientContactId)||{}).phone)) return false;
+    if(!q && !inScope(l,'listings')) return false;
     return true;
   }).sort((a,b)=> new Date(b.createdAt) - new Date(a.createdAt));
 
