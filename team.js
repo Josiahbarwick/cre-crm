@@ -138,3 +138,161 @@ openContactModal = function(contact){
     });
   }
 })();
+
+/* =====================================================================
+   Error alerts: anything that breaks in the app is logged to app_errors,
+   which pushes an alert to Josiah's phone (schema_v21.sql).
+   ===================================================================== */
+const ERR = { sent:0, last:{} };
+function reportError(message, detail, source){
+  try{
+    if(typeof currentUser==='undefined' || !currentUser || typeof supabaseClient==='undefined') return;
+    message = String(message||'Unknown error');
+    if(/^Script error\.?$|ResizeObserver loop|extension:\/\//i.test(message)) return;
+    const key = message.slice(0,80), now = Date.now();
+    if(ERR.last[key] && now - ERR.last[key] < 60000) return;
+    ERR.last[key] = now;
+    if(++ERR.sent > 30) return;   // a runaway loop shouldn't flood anyone
+    supabaseClient.from('app_errors').insert({
+      source: source || 'app', page: location.hash || '#dashboard',
+      message: message.slice(0,500), detail: String(detail||'').slice(0,1500), user_agent: navigator.userAgent.slice(0,200),
+    }).then(()=>{}, ()=>{});
+  }catch(e){}
+}
+window.addEventListener('error', e=> reportError(e.message, (e.error && e.error.stack) || `${e.filename}:${e.lineno}`));
+window.addEventListener('unhandledrejection', e=> reportError('Unhandled: ' + ((e.reason && e.reason.message) || e.reason), e.reason && e.reason.stack));
+const _toast = toast;
+toast = function(msg){
+  if(/fail|couldn.t|error|denied|violates|not allowed/i.test(String(msg))) reportError(msg, 'Shown to the user as a pop-up');
+  return _toast.apply(this, arguments);
+};
+
+/* =====================================================================
+   Settings: Excel backup, trash & history, alerts
+   ===================================================================== */
+const HIST_LABELS = { contacts:'Prospect', deals:'Deal', listings:'Listing', calls:'Call', goals:'Goal', market_comps:'Comp',
+  listing_interests:'Listing interest', projects:'Project', meetings:'Calendar entry', leads:'Lead', lead_touches:'Lead call log',
+  call_sheets:'Call sheet', collab_tasks:'Checklist item', collab_updates:'Update' };
+function histName(h){
+  const r = h.old_row || {};
+  return r.name || r.title || r.address || r.contact_name || r.owner_name || r.label || r.outcome || r.body || r.note || r.id;
+}
+function histCanRestore(h){
+  const r = h.old_row || {}, me = currentUserEmail().toLowerCase();
+  if([r.logged_by, r.by_email, r.created_by, r.author_email].some(e=>e && e.toLowerCase()===me)) return true;
+  if(!r.owner_email) return h.changed_by === me || !h.changed_by;
+  return canEditItem({ ownerEmail:r.owner_email, collaborators: r.collaborators || r.broker_emails || r.members || [] });
+}
+
+async function fetchAll(table, order){
+  let out = [];
+  for(let from=0; from<50000; from+=1000){
+    let q = supabaseClient.from(table).select('*').range(from, from+999);
+    if(order) q = q.order(order, { ascending:true });
+    const { data, error } = await q;
+    if(error) return { error };
+    out = out.concat(data||[]);
+    if(!data || data.length<1000) break;
+  }
+  return { data: out };
+}
+async function downloadExcelBackup(btn){
+  if(typeof XLSX==='undefined'){ toast('The Excel tool is still loading — try again in a moment'); return; }
+  const label = btn.textContent; btn.disabled = true;
+  const sheets = [
+    ['Prospects','contacts'], ['Deals','deals'], ['Listings','listings'], ['Listing interests','listing_interests'],
+    ['Calls','calls'], ['Activity log','activities'], ['Calendar','meetings'], ['Goals','goals'], ['Market comps','market_comps'],
+    ['Projects','projects'], ['Project tasks','collab_tasks'], ['Project updates','collab_updates'], ['My to-dos','todos'],
+    ['Radar leads','leads'], ['Lead calls','lead_touches'], ['Call sheets','call_sheets'], ['Team profiles','user_profiles'],
+  ];
+  const wb = XLSX.utils.book_new();
+  const summary = [['NAI Pfefferle CRM backup'], ['Downloaded', new Date().toLocaleString()], ['By', currentUserEmail()], [], ['Sheet','Rows']];
+  for(const [name, table] of sheets){
+    btn.textContent = `Downloading ${name}…`;
+    const { data, error } = await fetchAll(table, 'created_at');
+    const rows = error ? [] : data.map(r=>{
+      const o = {};
+      for(const [k,v] of Object.entries(r)) o[k] = v==null ? '' : (typeof v==='object' ? JSON.stringify(v) : v);
+      return o;
+    });
+    summary.push([name, error ? `Skipped (${error.message})` : rows.length]);
+    XLSX.utils.book_append_sheet(wb, rows.length ? XLSX.utils.json_to_sheet(rows) : XLSX.utils.aoa_to_sheet([['(empty)']]), name.slice(0,31));
+  }
+  const s = XLSX.utils.aoa_to_sheet(summary);
+  wb.SheetNames.unshift('Summary'); wb.Sheets['Summary'] = s;
+  XLSX.writeFile(wb, `NAI-CRM-backup-${new Date().toISOString().slice(0,10)}.xlsx`);
+  btn.disabled = false; btn.textContent = label;
+  try{ localStorage.setItem('crmLastExcelBackup', new Date().toISOString()); }catch(e){}
+  toast('Backup downloaded — keep it somewhere safe like OneDrive');
+}
+
+async function renderHistoryPanel(panel, tab){
+  tab = tab || 'delete';
+  const body = panel.querySelector('.panel-body');
+  body.innerHTML = `<div class="seg" style="margin-bottom:12px;">
+      <button data-h="delete" class="${tab==='delete'?'on':''}">Trash</button>
+      <button data-h="update" class="${tab==='update'?'on':''}">Recent edits</button></div>
+    <div class="cell-sub" id="histList">Loading…</div>`;
+  body.querySelectorAll('[data-h]').forEach(b=> b.onclick = ()=> renderHistoryPanel(panel, b.dataset.h));
+  const { data, error } = await supabaseClient.from('change_history').select('*').eq('action', tab).is('restored_at', null)
+    .neq('table_name', tab==='update' ? 'leads' : '__none__').order('changed_at', { ascending:false }).limit(60);
+  const list = body.querySelector('#histList');
+  if(error){ list.textContent = 'History isn\'t set up yet: ' + error.message; return; }
+  if(!data.length){ list.textContent = tab==='delete' ? 'Nothing in the trash. Deleted records stay here for 90 days.' : 'No edits in the last 90 days.'; return; }
+  list.className = 'hist-list';
+  list.innerHTML = data.map(h=>`
+    <div class="hist-row">
+      <div class="hist-main"><b>${esc(HIST_LABELS[h.table_name]||h.table_name)}:</b> ${esc(String(histName(h)).slice(0,80))}
+        <div class="cell-sub">${tab==='delete'?'Deleted':'Changed'} by ${esc(ownerLabel(h.changed_by))} · ${esc(timeAgo(h.changed_at))}</div></div>
+      ${histCanRestore(h) ? `<button class="btn outline sm" data-restore="${h.id}">${tab==='delete'?'Restore':'Undo this edit'}</button>` : `<span class="cell-sub" title="Only the owner can restore this">🔒</span>`}
+    </div>`).join('');
+  list.querySelectorAll('[data-restore]').forEach(b=> b.onclick = async ()=>{
+    if(tab==='update' && !confirm('Put this record back the way it was before this edit? Any changes made after it will be replaced.')) return;
+    b.disabled = true;
+    const { error } = await supabaseClient.rpc('crm_restore', { history_id: Number(b.dataset.restore) });
+    if(error){ toast("Couldn't restore: " + error.message); b.disabled = false; return; }
+    toast(tab==='delete' ? 'Restored' : 'Edit undone');
+    if(typeof loadAllData==='function') await loadAllData();
+    renderHistoryPanel(panel, tab);
+  });
+}
+
+async function renderAlertsPanel(panel){
+  const body = panel.querySelector('.panel-body');
+  const { data, error } = await supabaseClient.from('app_errors').select('*').order('created_at', { ascending:false }).limit(15);
+  body.innerHTML = `
+    <p style="margin-top:0;">When something breaks — a save that fails, a page error, or a Deal Radar run that doesn't finish — it's logged here and a push alert goes to Josiah's phone right away.</p>
+    <div class="settings-actions" style="margin-bottom:12px;"><button class="btn outline sm" id="al_test">Send a test alert</button></div>
+    ${error ? `<div class="cell-sub">Alerts aren't set up yet: ${esc(error.message)}</div>` :
+      !data.length ? `<div class="cell-sub">No errors. 🎉</div>` :
+      `<div class="hist-list">${data.map(e=>`<div class="hist-row"><div class="hist-main"><b>${esc(e.message.slice(0,140))}</b>
+        <div class="cell-sub">${esc(e.source)}${e.page?` · ${esc(e.page)}`:''}${e.user_email?` · ${esc(ownerLabel(e.user_email))}`:''} · ${esc(timeAgo(e.created_at))}</div></div></div>`).join('')}</div>`}`;
+  body.querySelector('#al_test').onclick = async ()=>{
+    const { error } = await supabaseClient.from('app_errors').insert({ source:'test', page:'#settings', message:`Test alert from ${ownerLabel(currentUserEmail())} — alerts are working`, user_agent:navigator.userAgent.slice(0,200) });
+    _toast(error ? 'Test failed: ' + error.message : 'Test alert sent — check your phone');
+    renderAlertsPanel(panel);
+  };
+}
+
+const _renderSettings = renderSettings;
+function renderSettingsPlus(){
+  _renderSettings();
+  const grid = document.querySelector('#view .settings-grid'); if(!grid) return;
+  const exportBtn = document.getElementById('st_export');
+  if(exportBtn){
+    exportBtn.insertAdjacentHTML('beforebegin', `<button class="btn gold" id="st_excel">Download everything (Excel)</button>`);
+    exportBtn.className = 'btn outline'; exportBtn.textContent = 'Download backup file';
+    document.getElementById('st_excel').onclick = e=> downloadExcelBackup(e.currentTarget);
+    let last = null; try{ last = localStorage.getItem('crmLastExcelBackup'); }catch(e){}
+    exportBtn.closest('.panel-body').insertAdjacentHTML('beforeend', `<p class="cell-sub" style="margin-bottom:0;">${last ? `Your last Excel backup: ${esc(timeAgo(last))}.` : 'You haven\'t downloaded an Excel backup on this computer yet.'} Doing one every week or two and saving it to OneDrive is a good habit while we're on Supabase's free plan.</p>`);
+  }
+  const backups = exportBtn && exportBtn.closest('.panel');
+  const html = `
+    <div class="panel" id="st_history"><div class="panel-head"><h3>Trash &amp; history</h3></div><div class="panel-body"></div></div>
+    <div class="panel" id="st_alerts"><div class="panel-head"><h3>Error alerts</h3></div><div class="panel-body"><p>Loading…</p></div></div>`;
+  if(backups) backups.insertAdjacentHTML('afterend', html); else grid.insertAdjacentHTML('beforeend', html);
+  renderHistoryPanel(document.getElementById('st_history'));
+  renderAlertsPanel(document.getElementById('st_alerts'));
+}
+routes.settings = renderSettingsPlus;
+if(location.hash==='#settings' && document.getElementById('st_export') && !document.getElementById('st_history')) renderSettingsPlus();

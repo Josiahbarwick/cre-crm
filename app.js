@@ -3479,7 +3479,7 @@ function renderAuthScreen(mode){
     const btn = document.getElementById('authSubmitBtn');
     btn.disabled = true; btn.textContent = mode==='signup' ? 'Creating…' : 'Signing in…';
     const { error } = mode==='signup'
-      ? await supabaseClient.auth.signUp({ email, password })
+      ? await supabaseClient.auth.signUp({ email, password, options:{ emailRedirectTo: location.origin + location.pathname } })
       : await supabaseClient.auth.signInWithPassword({ email, password });
     if(error){
       errEl.textContent = error.message;
