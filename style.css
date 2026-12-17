@@ -747,3 +747,52 @@ a.btn:hover, a.ghost-btn:hover { text-decoration: none; }
 .sd-side{font-size:12px;color:var(--text-dim);text-align:right;max-width:46%;}
 .sd-side.called{color:var(--amber);}
 .sd-empty{padding:14px 10px;color:var(--text-dim);font-size:13px;}
+
+/* ---------- Call sheets ---------- */
+.link-btn{background:none;border:0;color:var(--text-dim);font:inherit;font-size:13px;padding:0;margin-bottom:6px;cursor:pointer;}
+.link-btn:hover{color:var(--text);}
+.sh-list{width:100%;}
+.sh-list tr[data-id]{cursor:pointer;}
+.sh-list tr[data-id]:hover td{background:var(--surface-2);}
+.sh-preview tr[data-id]{cursor:pointer;}
+.er-list{display:flex;flex-direction:column;gap:6px;}
+.er-row{display:grid;grid-template-columns:34px minmax(180px,1.1fr) auto;grid-template-areas:"n who out" "n f f";gap:8px 14px;align-items:center;background:var(--surface);border:1px solid var(--border-soft);border-radius:10px;padding:10px 14px;}
+.er-row.done{border-color:rgba(123,191,159,.45);}
+.er-n{grid-area:n;font-weight:600;color:var(--text-faint);font-variant-numeric:tabular-nums;align-self:start;padding-top:2px;}
+.er-who{grid-area:who;min-width:0;}
+.er-out{grid-area:out;display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;}
+.er-out button{min-width:42px;background:var(--surface-2);border:1px solid var(--border);color:var(--text-dim);border-radius:7px;padding:5px 8px;font:inherit;font-size:12px;font-weight:600;cursor:pointer;}
+.er-out button:hover{color:var(--text);border-color:var(--primary);}
+.er-out button.on{background:var(--primary);color:#0d1218;border-color:var(--primary);}
+.er-fields{grid-area:f;display:grid;grid-template-columns:150px 150px 190px 1fr auto;gap:6px;}
+.er-fields input{min-width:0;}
+.er-fu{display:flex;gap:3px;align-items:center;}
+.er-fu button{background:none;border:0;color:var(--text-dim);font:inherit;font-size:11.5px;padding:3px 5px;cursor:pointer;border-radius:5px;}
+.er-fu button:hover{background:var(--surface-3);color:var(--text);}
+@media (max-width:900px){ .er-row{grid-template-columns:28px 1fr;grid-template-areas:"n who" "n out" "n f";} .er-out{justify-content:flex-start;} .er-fields{grid-template-columns:1fr 1fr;} }
+
+#printArea{display:none;}
+@media print{
+  @page callsheet{ size: letter landscape; margin: .4in; }
+  body.printing-sheet > *:not(#printArea){ display:none !important; }
+  body.printing-sheet #printArea, body.printing-sheet #printArea *{ visibility:visible !important; }
+  body.printing-sheet .ps-page{ page: callsheet; }
+  body.printing-sheet{ background:#fff !important; }
+  body.printing-sheet #printArea{ display:block; color:#111; font-family: Inter, Arial, sans-serif; }
+  .ps-page{ page-break-after: always; }
+  .ps-page:last-child{ page-break-after: auto; }
+  .ps-head{ display:flex; justify-content:space-between; align-items:flex-end; border-bottom:2px solid #111; padding-bottom:6px; margin-bottom:6px; }
+  .ps-title{ font-size:16pt; font-weight:700; }
+  .ps-sub{ font-size:8.5pt; color:#444; }
+  .ps-codes{ font-size:8pt; color:#333; margin-bottom:6px; }
+  .ps-table{ width:100%; border-collapse:collapse; table-layout:fixed; font-size:9pt; }
+  .ps-table th{ text-align:left; font-size:7.5pt; color:#555; font-weight:600; border-bottom:1px solid #999; padding:3px 5px; }
+  .ps-table td{ border-bottom:1px solid #bbb; padding:6px 5px; vertical-align:top; height:.58in; overflow:hidden; }
+  .ps-table .c-chk{ width:.28in; } .ps-table .c-n{ width:.3in; color:#666; }
+  .ps-table .c-who{ width:1.9in; } .ps-table .c-ph{ width:1.45in; } .ps-table .c-prop{ width:2.3in; }
+  .ps-table .c-res{ width:1.55in; font-size:7.5pt; line-height:1.9; } .ps-table .c-res span{ display:inline-block; border:1px solid #999; border-radius:3px; padding:0 3px; margin:0 1px 1px 0; }
+  .ps-table .c-fu{ width:.85in; } .ps-table .c-notes{ width:auto; }
+  .ps-box{ display:inline-block; width:12px; height:12px; border:1.5px solid #111; border-radius:2px; }
+  .ps-line{ border-bottom:1px solid #777; height:14px; margin-top:4px; }
+  .ps-small{ font-size:7.5pt; color:#555; margin-top:2px; line-height:1.25; }
+}

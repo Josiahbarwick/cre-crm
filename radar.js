@@ -33,6 +33,7 @@ const RADAR_TYPES = [
   { key:'land',        label:'Land',        or:'property_type_guess.ilike.*land*,property_type_guess.ilike.*agricult*' },
   { key:'homes',       label:'Homes (foreclosures)', or:'property_type_guess.ilike.*residential*' },
 ];
+const RADAR_USES = ['Office','Medical','Retail & service','Restaurant & bar','Auto','Industrial & warehouse','Hotel','Apartments','Parking','Church, school & institutional'];
 const RADAR_STATUSES = [
   { key:'open', label:'Open (not dismissed)' },
   { key:'New', label:'New only' },
@@ -43,7 +44,7 @@ const RADAR_STATUSES = [
 ];
 const RADAR_PAGE = 50;
 const RADAR = {
-  mode: 'radar', group: 'top', area: '', type: '', status: 'open', town: '', minScore: 1,
+  mode: 'radar', group: 'top', area: '', type: '', use: '', status: 'open', town: '', minScore: 1,
   mine: false, q: '', sort: 'score', page: 0, open: null, counts: {}, lastRun: null, seq: 0,
 };
 
@@ -64,6 +65,7 @@ function radarQuery(select, opts, skipGroup){
   if(t && t.or) q = q.or(t.or);
   else q = q.or('property_type_guess.is.null,property_type_guess.not.ilike.*residential*'); // homes hidden unless asked for
   if(RADAR.town) q = q.ilike('municipality', '%' + RADAR.town + '%');
+  if(RADAR.use) q = q.eq('use_group', RADAR.use);
   if(RADAR.minScore) q = q.gte('confidence_score', RADAR.minScore);
   if(RADAR.status==='open') q = q.in('status', ['New','Reviewed','Contacted']);
   else if(RADAR.status) q = q.eq('status', RADAR.status);
@@ -80,6 +82,7 @@ function radarSorted(q){
 }
 
 function renderLeadFinder(){
+  if(RADAR.mode==='sheets') return renderCallSheets();
   if(!leadsSchemaReady || RADAR.mode==='saved'){
     renderLeads();
     const head = document.querySelector('#view .page-head');
@@ -93,6 +96,7 @@ function renderLeadFinder(){
     <div class="page-head">
       <div><h1>Lead Finder</h1><p id="rdSub">Properties across Milwaukee and Waukesha counties that look ready to sell, lease, develop or buy</p></div>
       <div style="display:flex;gap:8px;">
+        <button class="btn gold" id="rdSheet">Make call sheet</button>
         <button class="btn outline" id="rdImport">Import CoStar contacts</button>
         <button class="btn outline" id="rdCsv">Download CSV</button>
       </div>
@@ -108,6 +112,7 @@ function renderLeadFinder(){
       <select id="rdArea">${RADAR_AREAS.map(a=>`<option value="${a.key}" ${a.key===RADAR.area?'selected':''}>${esc(a.label)}</option>`).join('')}</select>
       <input type="text" id="rdTown" placeholder="City / village / town" value="${esc(RADAR.town)}" style="width:170px;">
       <select id="rdType">${RADAR_TYPES.map(a=>`<option value="${a.key}" ${a.key===RADAR.type?'selected':''}>${esc(a.label)}</option>`).join('')}</select>
+      <select id="rdUse" title="Building use — City of Milwaukee properties only"><option value="">Any use</option>${RADAR_USES.map(u=>`<option ${u===RADAR.use?'selected':''}>${esc(u)}</option>`).join('')}</select>
       <select id="rdScore">${[[1,'Any score'],[40,'Score 40+'],[60,'Score 60+'],[80,'Score 80+'],[0,'Include faded']].map(([v,l])=>`<option value="${v}" ${Number(RADAR.minScore)===v?'selected':''}>${l}</option>`).join('')}</select>
       <select id="rdStatus">${RADAR_STATUSES.map(a=>`<option value="${a.key}" ${a.key===RADAR.status?'selected':''}>${esc(a.label)}</option>`).join('')}</select>
       <select id="rdSort">${[['score','Highest score'],['value','Highest value'],['held','Held longest'],['newest','Newest found']].map(([v,l])=>`<option value="${v}" ${RADAR.sort===v?'selected':''}>Sort: ${l}</option>`).join('')}</select>
@@ -127,18 +132,21 @@ function renderLeadFinder(){
   document.getElementById('rdTown').oninput = e=>{ clearTimeout(qTimer); qTimer = setTimeout(()=>{ RADAR.town = e.target.value.trim(); reload(); }, 300); };
   document.getElementById('rdArea').onchange = e=>{ RADAR.area = e.target.value; reload(); };
   document.getElementById('rdType').onchange = e=>{ RADAR.type = e.target.value; reload(); };
+  document.getElementById('rdUse').onchange = e=>{ RADAR.use = e.target.value; if(RADAR.use && !RADAR.area){ RADAR.area = 'MKE'; document.getElementById('rdArea').value = 'MKE'; } reload(); };
   document.getElementById('rdScore').onchange = e=>{ RADAR.minScore = Number(e.target.value); reload(); };
   document.getElementById('rdStatus').onchange = e=>{ RADAR.status = e.target.value; reload(); };
   document.getElementById('rdSort').onchange = e=>{ RADAR.sort = e.target.value; RADAR.page = 0; radarLoad(false); };
   document.getElementById('rdMine').onchange = e=>{ RADAR.mine = e.target.checked; reload(); };
   document.getElementById('rdCsv').onclick = radarCsv;
   document.getElementById('rdImport').onclick = openCostarImport;
+  document.getElementById('rdSheet').onclick = openSheetBuilder;
   radarLoad(true);
 }
 
 function radarSwitchHtml(){
   return `<div class="rd-switch"><div class="seg">
     <button data-mode="radar" class="${RADAR.mode==='radar'?'on':''}">Deal Radar</button>
+    <button data-mode="sheets" class="${RADAR.mode==='sheets'?'on':''}">Call sheets</button>
     <button data-mode="saved" class="${RADAR.mode==='saved'?'on':''}">Saved &amp; manual leads</button>
   </div><span class="cell-sub" id="rdRun"></span></div>`;
 }
@@ -400,8 +408,14 @@ async function radarOpen(id){
 
 /* Record a call or email on the lead and move it along. */
 async function radarLogTouch(r, kind, outcome, note, follow){
+  const res = await radarTouchCore(r, kind, outcome, note, follow);
+  if(!res) return;
+  toast(follow && !res.dnc ? `Logged — follow-up on your To-Do for ${fmtDate(follow)}` : 'Logged');
+  await radarLoad(true); radarOpen(r.id);
+}
+async function radarTouchCore(r, kind, outcome, note, follow){
   const ins = await supabaseClient.from('lead_touches').insert({ lead_id: r.id, kind, outcome, note: note || null, by_email: currentUserEmail().toLowerCase() });
-  if(ins.error){ toast("Couldn't log it: " + ins.error.message); return; }
+  if(ins.error){ toast("Couldn't log it: " + ins.error.message); return null; }
   const patch = { last_touch: kind==='Email' ? 'Emailed' : outcome, last_touch_at: new Date().toISOString(), touch_count: (r.touch_count||0) + 1, next_followup: follow || null };
   if(['Left voicemail','Talked','Interested'].includes(outcome) || kind==='Email') patch.status = 'Contacted';
   if(outcome==='Not interested') patch.status = 'Dismissed';
@@ -410,12 +424,11 @@ async function radarLogTouch(r, kind, outcome, note, follow){
   if(!r.owner_email) patch.owner_email = currentUserEmail().toLowerCase();
   if(note) patch.notes = [r.notes, `${new Date().toLocaleDateString('en-US')} ${kind} — ${outcome}: ${note}`].filter(Boolean).join('\n');
   const { error } = await supabaseClient.from('leads').update(patch).eq('id', r.id);
-  if(error){ toast("Couldn't save: " + error.message); return; }
+  if(error){ toast("Couldn't save: " + error.message); return null; }
   if(follow && typeof currentUserId==='function' && !patch.do_not_contact){
     await supabaseClient.from('todos').insert({ user_id: currentUserId(), title: `Follow up: ${r.contact_name || r.owner_name || ''} — ${r.address || r.title || ''}`.slice(0,200), due_date: follow });
   }
-  toast(follow && !patch.do_not_contact ? `Logged — follow-up on your To-Do for ${fmtDate(follow)}` : 'Logged');
-  await radarLoad(true); radarOpen(r.id);
+  return { dnc: !!patch.do_not_contact };
 }
 
 /* ---------------- email drafts ---------------- */
@@ -667,6 +680,287 @@ async function radarCsv(){
   a.click();
   btn.disabled = false; btn.textContent = 'Download CSV';
   toast(`Downloaded ${all.length.toLocaleString()} leads`);
+}
+
+
+/* =====================================================================
+   Call sheets: pick leads with the current filters, print them, call
+   down the list, then type the results back in.
+   ===================================================================== */
+const SHEET_OUTCOMES = [
+  ['NA','No answer'], ['VM','Left voicemail'], ['T','Talked'], ['INT','Interested'],
+  ['NI','Not interested'], ['WN','Wrong number'], ['DNC','Do not contact'],
+];
+const SHEET_COLS = 'id,title,address,municipality,owner_name,owner_mailing,owner_email,lead_kind,property_key,property_type_guess,use_group,confidence_score,reasons,contact_name,contact_title,contact_phone,contact_phone2,contact_email,has_contact,do_not_contact,touch_count,notes,next_followup,last_touch,status';
+
+function radarFilterSummary(){
+  const g = RADAR_GROUPS.find(x=>x.key===RADAR.group);
+  return [g && g.label, RADAR.use, (RADAR_TYPES.find(t=>t.key===RADAR.type)||{}).key ? RADAR_TYPES.find(t=>t.key===RADAR.type).label : '',
+    (RADAR_AREAS.find(a=>a.key===RADAR.area)||{}).key ? RADAR_AREAS.find(a=>a.key===RADAR.area).label : '', RADAR.town, RADAR.q ? `"${RADAR.q}"` : ''].filter(Boolean).join(' · ');
+}
+
+async function openSheetBuilder(){
+  const root = document.getElementById('modalRoot');
+  const me = currentUserEmail().toLowerCase();
+  // Leave out leads a teammate has claimed (counted separately, since the filters already use an "or").
+  const base = ()=> radarQuery('id', { count:'exact', head:true }).eq('do_not_contact', false);
+  const theirs = q=> q.not('owner_email','is',null).neq('owner_email', me);
+  const [all, allTheirs, withPhone, phoneTheirs] = await Promise.all([ base(), theirs(base()), base().eq('has_contact', true), theirs(base().eq('has_contact', true)) ]);
+  const total = (all.count||0) - (allTheirs.count||0), phones = (withPhone.count||0) - (phoneTheirs.count||0);
+  const today = new Date().toLocaleDateString('en-US', { month:'short', day:'numeric' });
+  root.innerHTML = `
+    <div class="modal-overlay"><div class="modal" style="max-width:560px;">
+      <div class="modal-head"><h3>Make a call sheet</h3><button class="modal-close">&times;</button></div>
+      <div class="modal-body">
+        <p style="margin-top:0;">From what you're looking at now: <b>${esc(radarFilterSummary() || 'all radar leads')}</b></p>
+        <div class="rd-import-sum" style="grid-template-columns:repeat(2,1fr);">
+          <div><span>${total.toLocaleString()}</span>leads you can call</div>
+          <div><span>${phones.toLocaleString()}</span>already have a phone or email</div>
+        </div>
+        <p class="cell-sub">Leads a teammate has claimed and anyone marked do-not-contact are left off.</p>
+        <div class="form-grid">
+          <label class="full">Sheet name<input type="text" id="sh_name" value="${esc((RADAR.use || (RADAR_GROUPS.find(g=>g.key===RADAR.group)||{}).label || 'Radar') + ' calls — ' + today)}"></label>
+          <label>How many<select id="sh_n">${[25,50,75,100,150].map(n=>`<option ${n===50?'selected':''}>${n}</option>`).join('')}</select></label>
+          <label>Which leads<select id="sh_which">
+            <option value="phone_first">Ones with a phone first, then the rest</option>
+            <option value="phone_only">Only ones with a phone or email</option>
+            <option value="score">Highest score, phone or not</option></select></label>
+        </div>
+        <label class="rd-mine" style="margin-top:12px;"><input type="checkbox" id="sh_claim" checked> Claim these for me, so nobody else calls them today</label>
+        <p class="cell-sub" style="margin-bottom:0;">Leads without a number print with a blank line and the owner's mailing address, so you can look them up in CoStar as you go and write the number in.</p>
+      </div>
+      <div class="modal-foot"><button class="btn outline modal-cancel">Cancel</button><button class="btn gold" id="sh_go" ${total?'':'disabled'}>Make the sheet</button></div>
+    </div></div>`;
+  const close = ()=> root.innerHTML = '';
+  root.querySelector('.modal-close').onclick = close; root.querySelector('.modal-cancel').onclick = close;
+  root.querySelector('#sh_go').onclick = async ()=>{
+    const btn = root.querySelector('#sh_go'); btn.disabled = true; btn.textContent = 'Building…';
+    const n = Number(root.querySelector('#sh_n').value), which = root.querySelector('#sh_which').value;
+    const fetchSome = async (hasContact, want)=>{
+      let q = radarSorted(radarQuery('id,owner_email').eq('do_not_contact', false));
+      if(hasContact!==null) q = q.eq('has_contact', hasContact);
+      const { data } = await q.limit(want*3 + 20);
+      return (data||[]).filter(r=>!r.owner_email || r.owner_email.toLowerCase()===me).slice(0, want);
+    };
+    let rows = [];
+    if(which==='score') rows = await fetchSome(null, n);
+    else {
+      rows = await fetchSome(true, n);
+      if(which==='phone_first' && rows.length < n) rows = rows.concat(await fetchSome(false, n - rows.length));
+    }
+    if(!rows.length){ toast('No leads to put on a sheet with these filters'); btn.disabled = false; btn.textContent = 'Make the sheet'; return; }
+    const ids = rows.map(r=>r.id);
+    if(root.querySelector('#sh_claim').checked){
+      for(let i=0;i<ids.length;i+=100){
+        await supabaseClient.from('leads').update({ owner_email: me }).in('id', ids.slice(i,i+100)).is('owner_email', null);
+      }
+    }
+    const { data, error } = await supabaseClient.from('call_sheets').insert({
+      name: root.querySelector('#sh_name').value.trim() || 'Call sheet', created_by: me, lead_ids: ids,
+      filters: { summary: radarFilterSummary(), group: RADAR.group, use: RADAR.use, area: RADAR.area, type: RADAR.type, town: RADAR.town },
+    }).select().single();
+    if(error){ toast("Couldn't save the sheet: " + error.message); btn.disabled = false; btn.textContent = 'Make the sheet'; return; }
+    close();
+    RADAR.mode = 'sheets'; RADAR.sheet = data.id;
+    renderLeadFinder();
+  };
+}
+
+async function sheetLeads(sheet){
+  let out = [];
+  for(let i=0;i<sheet.lead_ids.length;i+=100){
+    const { data } = await supabaseClient.from('leads').select(SHEET_COLS).in('id', sheet.lead_ids.slice(i,i+100));
+    out = out.concat(data||[]);
+  }
+  const byId = new Map(out.map(r=>[r.id, r]));
+  return sheet.lead_ids.map(id=>byId.get(id)).filter(Boolean);   // keep printed order
+}
+
+async function renderCallSheets(){
+  const view = document.getElementById('view');
+  view.className = 'view';
+  if(RADAR.sheet) return renderOneSheet(RADAR.sheet);
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Lead Finder</h1><p>Print a list, call down it, then enter what happened</p></div>
+      <button class="btn gold" id="shNew">Make call sheet</button></div>
+    ${radarSwitchHtml()}
+    <div class="panel"><div class="panel-body" id="shList"><div class="cell-sub">Loading…</div></div></div>`;
+  wireRadarSwitch();
+  document.getElementById('shNew').onclick = ()=>{ RADAR.mode = 'radar'; renderLeadFinder(); toast('Set your filters, then click Make call sheet'); };
+  const { data, error } = await supabaseClient.from('call_sheets').select('*').order('created_at', { ascending:false }).limit(100);
+  const box = document.getElementById('shList'); if(!box) return;
+  if(error){ box.innerHTML = `<div class="empty">Call sheets aren't set up yet (${esc(error.message)}).</div>`; return; }
+  if(!data.length){ box.innerHTML = `<div class="empty">No call sheets yet. Filter the Deal Radar to what you want to call — say Office in Milwaukee — and click <b>Make call sheet</b>.</div>`; return; }
+  const me = currentUserEmail().toLowerCase();
+  box.innerHTML = `<table class="sh-list"><thead><tr><th>Sheet</th><th>Caller</th><th>Leads</th><th>Results</th><th></th></tr></thead><tbody>${data.map(s=>`
+    <tr data-id="${esc(s.id)}">
+      <td><div class="cell-name">${esc(s.name)}</div><div class="cell-sub">${esc((s.filters||{}).summary||'')} · ${esc(fmtDate(s.created_at))}</div></td>
+      <td>${avatarHtml(s.created_by, 22)} ${esc(personName(s.created_by))}</td>
+      <td>${s.lead_ids.length}</td>
+      <td>${s.status==='Done' && s.results ? esc(`${s.results.called||0} called · ${s.results.talked||0} talked · ${s.results.interested||0} interested`) : `<span class="rd-status s-new">Open</span>`}</td>
+      <td style="text-align:right;"><button class="btn outline sm">${s.created_by===me && s.status!=='Done' ? 'Open' : 'View'}</button></td>
+    </tr>`).join('')}</tbody></table>`;
+  box.querySelectorAll('tr[data-id]').forEach(tr=> tr.onclick = ()=>{ RADAR.sheet = tr.dataset.id; renderCallSheets(); });
+}
+
+async function renderOneSheet(id){
+  const view = document.getElementById('view');
+  const { data:sheet } = await supabaseClient.from('call_sheets').select('*').eq('id', id).maybeSingle();
+  if(!sheet){ RADAR.sheet = null; return renderCallSheets(); }
+  const leads = await sheetLeads(sheet);
+  const mine = sheet.created_by === currentUserEmail().toLowerCase();
+  const withNum = leads.filter(l=>l.contact_phone||l.contact_email).length;
+  view.innerHTML = `
+    <div class="page-head">
+      <div><button class="link-btn" id="shBack">← All call sheets</button><h1>${esc(sheet.name)}</h1>
+        <p>${leads.length} leads · ${withNum} with a phone or email · ${esc((sheet.filters||{}).summary||'')} · ${esc(personName(sheet.created_by))}</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn outline" id="shCsv">Download for Excel</button>
+        <button class="btn outline" id="shPrint">Print sheet</button>
+        ${mine && sheet.status!=='Done' ? `<button class="btn gold" id="shEnter">Enter call results</button>` : ''}
+      </div>
+    </div>
+    ${radarSwitchHtml()}
+    ${sheet.status==='Done' && sheet.results ? `<div class="lock-note" style="background:var(--sage-100);border-color:transparent;">Results entered ${esc(fmtDate(sheet.finished_at))}: ${esc(`${sheet.results.called||0} called, ${sheet.results.talked||0} talked, ${sheet.results.interested||0} interested, ${sheet.results.followups||0} follow-ups set, ${sheet.results.found||0} new numbers found`)}.</div>` : ''}
+    <div class="table-wrap"><table class="rd-table sh-preview">
+      <thead><tr><th style="width:40px;">#</th><th>Who to call</th><th>Phone / email</th><th>Property</th><th>Why</th><th>Last result</th></tr></thead>
+      <tbody>${leads.map((l,i)=>`<tr data-id="${esc(l.id)}">
+        <td class="cell-sub">${i+1}</td>
+        <td><div class="cell-name">${esc(l.contact_name || l.owner_name || '')}</div>${l.contact_name && l.owner_name ? `<div class="cell-sub">${esc(l.owner_name)}</div>` : ''}</td>
+        <td>${l.contact_phone ? esc(l.contact_phone) : '<span class="cell-sub">Look up</span>'}${l.contact_email?`<div class="cell-sub">${esc(l.contact_email)}</div>`:''}</td>
+        <td><div>${esc(l.address||l.title||'')}</div><div class="cell-sub">${esc([l.municipality, l.use_group || l.property_type_guess].filter(Boolean).join(' · '))}</div></td>
+        <td class="cell-sub">${esc(radarReasons(l)[0]||'')}</td>
+        <td class="cell-sub">${esc(l.last_touch||'—')}</td></tr>`).join('')}</tbody></table></div>`;
+  wireRadarSwitch();
+  document.getElementById('shBack').onclick = ()=>{ RADAR.sheet = null; renderCallSheets(); };
+  document.getElementById('shPrint').onclick = ()=> printSheet(sheet, leads);
+  document.getElementById('shCsv').onclick = ()=> sheetCsv(sheet, leads);
+  view.querySelectorAll('.sh-preview tr[data-id]').forEach(tr=> tr.onclick = ()=> radarOpen(tr.dataset.id));
+  const en = document.getElementById('shEnter'); if(en) en.onclick = ()=> enterSheetResults(sheet, leads);
+}
+
+function printSheet(sheet, leads){
+  let area = document.getElementById('printArea');
+  if(!area){ area = document.createElement('div'); area.id = 'printArea'; document.body.appendChild(area); }
+  const codes = SHEET_OUTCOMES.map(([c,l])=>`<b>${c}</b> ${l}`).join(' &nbsp; ');
+  const rowsPerPage = 9;
+  const pages = [];
+  for(let i=0;i<leads.length;i+=rowsPerPage) pages.push(leads.slice(i, i+rowsPerPage));
+  area.innerHTML = pages.map((chunk, p)=>`
+    <section class="ps-page">
+      <header class="ps-head">
+        <div><div class="ps-title">${esc(sheet.name)}</div><div class="ps-sub">${esc((sheet.filters||{}).summary||'')} · Caller: ${esc(personName(sheet.created_by))} · ${esc(new Date().toLocaleDateString('en-US'))}</div></div>
+        <div class="ps-sub">Page ${p+1} of ${pages.length} · ${leads.length} leads</div>
+      </header>
+      <div class="ps-codes">Circle a result: ${codes}</div>
+      <table class="ps-table">
+        <thead><tr><th class="c-chk"></th><th class="c-n">#</th><th class="c-who">Who to call</th><th class="c-ph">Phone</th><th class="c-prop">Property / why</th><th class="c-res">Result</th><th class="c-fu">Follow up</th><th class="c-notes">Notes</th></tr></thead>
+        <tbody>${chunk.map((l,i)=>{ const n = p*rowsPerPage + i + 1; return `<tr>
+          <td class="c-chk"><span class="ps-box"></span></td>
+          <td class="c-n">${n}</td>
+          <td class="c-who"><b>${esc(l.contact_name || l.owner_name || '')}</b>${l.contact_name && l.owner_name ? `<div>${esc(l.owner_name)}</div>`:''}${!l.contact_phone && l.owner_mailing ? `<div class="ps-small">Mail: ${esc(l.owner_mailing)}</div>`:''}</td>
+          <td class="c-ph">${l.contact_phone ? `<b>${esc(l.contact_phone)}</b>` : '<div class="ps-line"></div><div class="ps-small">look up</div>'}${l.contact_phone2?`<div class="ps-small">alt ${esc(l.contact_phone2)}</div>`:''}${l.contact_email?`<div class="ps-small">${esc(l.contact_email)}</div>`:''}</td>
+          <td class="c-prop">${esc(l.address||l.title||'')}${l.municipality?`, ${esc(l.municipality)}`:''}<div class="ps-small">${esc([l.use_group||l.property_type_guess, radarReasons(l)[0]].filter(Boolean).join(' — '))}</div></td>
+          <td class="c-res">${SHEET_OUTCOMES.map(([c])=>`<span>${c}</span>`).join(' ')}</td>
+          <td class="c-fu"><div class="ps-line"></div></td>
+          <td class="c-notes"></td></tr>`; }).join('')}</tbody>
+      </table>
+    </section>`).join('');
+  document.body.classList.add('printing-sheet');
+  const done = ()=>{ document.body.classList.remove('printing-sheet'); window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  setTimeout(()=>{ window.print(); setTimeout(done, 1500); }, 60);
+}
+
+function sheetCsv(sheet, leads){
+  const head = ['#','Called','Contact','Owner','Phone','Alt phone','Email','Address','City','Use / type','Why','Result (NA VM T INT NI WN DNC)','Follow-up date','Notes','Lead ID'];
+  const cell = v=>{ v = v==null ? '' : String(v); return /[",\n]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; };
+  const lines = [head.join(',')].concat(leads.map((l,i)=>[i+1,'',l.contact_name,l.owner_name,l.contact_phone,l.contact_phone2,l.contact_email,l.address||l.title,l.municipality,l.use_group||l.property_type_guess,radarReasons(l)[0],'','','',l.id].map(cell).join(',')));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type:'text/csv' }));
+  a.download = `${sheet.name.replace(/[^\w\s-]/g,'').replace(/\s+/g,'-').toLowerCase() || 'call-sheet'}.csv`;
+  a.click();
+}
+
+function enterSheetResults(sheet, leads){
+  const view = document.getElementById('view');
+  const todayPlus = d=>{ const x = new Date(); x.setDate(x.getDate()+d); return x.toLocaleDateString('en-CA'); };
+  view.innerHTML = `
+    <div class="page-head">
+      <div><button class="link-btn" id="erBack">← Back to the sheet</button><h1>Enter results: ${esc(sheet.name)}</h1>
+        <p>Go down your printout. Rows you leave blank are skipped. Numbers you found get saved to the lead.</p></div>
+      <button class="btn gold" id="erSave">Save all results</button>
+    </div>
+    <div class="er-list">${leads.map((l,i)=>`
+      <div class="er-row" data-id="${esc(l.id)}">
+        <div class="er-n">${i+1}</div>
+        <div class="er-who"><b>${esc(l.contact_name || l.owner_name || '')}</b><div class="cell-sub">${esc(l.address||l.title||'')}${l.municipality?`, ${esc(l.municipality)}`:''}</div></div>
+        <div class="er-out">${SHEET_OUTCOMES.map(([c,label])=>`<button type="button" data-o="${esc(label)}" title="${esc(label)}">${c}</button>`).join('')}</div>
+        <div class="er-fields">
+          <input type="tel" class="er-phone" placeholder="Phone" value="${esc(l.contact_phone||'')}">
+          <input type="text" class="er-name" placeholder="Contact name" value="${esc(l.contact_name||'')}">
+          <input type="email" class="er-email" placeholder="Email" value="${esc(l.contact_email||'')}">
+          <input type="text" class="er-note" placeholder="Notes">
+          <span class="er-fu"><input type="date" class="er-date">${[[2,'2d'],[7,'1w'],[30,'1m'],[90,'3m']].map(([d,t])=>`<button type="button" data-d="${d}">${t}</button>`).join('')}</span>
+        </div>
+      </div>`).join('')}</div>
+    <label class="rd-mine" style="margin:14px 0;"><input type="checkbox" id="erRelease" checked> Release the leads I didn't get to, so teammates can call them</label>
+    <div style="display:flex;justify-content:flex-end;"><button class="btn gold" id="erSave2">Save all results</button></div>`;
+  view.querySelectorAll('.er-row').forEach(row=>{
+    row.querySelectorAll('.er-out button').forEach(b=> b.onclick = ()=>{
+      const on = !b.classList.contains('on');
+      row.querySelectorAll('.er-out button').forEach(x=>x.classList.remove('on'));
+      if(on) b.classList.add('on');
+      row.classList.toggle('done', on);
+      const dateEl = row.querySelector('.er-date');
+      if(on && !dateEl.value && ['No answer','Left voicemail'].includes(b.dataset.o)) dateEl.value = todayPlus(3);
+    });
+    row.querySelectorAll('.er-fu [data-d]').forEach(b=> b.onclick = ()=>{ row.querySelector('.er-date').value = todayPlus(Number(b.dataset.d)); });
+  });
+  document.getElementById('erBack').onclick = ()=> renderOneSheet(sheet.id);
+  const save = async ()=>{
+    const btns = [document.getElementById('erSave'), document.getElementById('erSave2')];
+    btns.forEach(b=>{ b.disabled = true; b.textContent = 'Saving…'; });
+    const byId = new Map(leads.map(l=>[l.id, l]));
+    const tally = { called:0, talked:0, interested:0, followups:0, found:0 };
+    const untouched = [];
+    for(const row of view.querySelectorAll('.er-row')){
+      const l = byId.get(row.dataset.id);
+      const outcome = (row.querySelector('.er-out .on')||{}).dataset?.o;
+      const phone = row.querySelector('.er-phone').value.trim(), email = row.querySelector('.er-email').value.trim(), name = row.querySelector('.er-name').value.trim();
+      const note = row.querySelector('.er-note').value.trim(), follow = row.querySelector('.er-date').value;
+      const contactPatch = {};
+      if(phone !== (l.contact_phone||'')) contactPatch.contact_phone = phone || null;
+      if(email !== (l.contact_email||'')) contactPatch.contact_email = email || null;
+      if(name !== (l.contact_name||'')) contactPatch.contact_name = name || null;
+      if(Object.keys(contactPatch).length){
+        if(!l.contact_phone && phone) tally.found++;
+        contactPatch.has_contact = !!((contactPatch.contact_phone ?? l.contact_phone) || (contactPatch.contact_email ?? l.contact_email));
+        if(!l.contact_source) contactPatch.contact_source = 'Found on call sheet';
+        await supabaseClient.from('leads').update(contactPatch).eq('id', l.id);
+        Object.assign(l, contactPatch);
+      }
+      if(outcome){
+        await radarTouchCore(l, 'Call', outcome, note, follow);
+        tally.called++;
+        if(['Talked','Interested','Not interested'].includes(outcome)) tally.talked++;
+        if(outcome==='Interested') tally.interested++;
+        if(follow && outcome!=='Do not contact') tally.followups++;
+      } else if(note || follow){
+        await radarTouchCore(l, 'Note', 'Note', note, follow);
+      } else if(!Object.keys(contactPatch).length){
+        untouched.push(l.id);
+      }
+    }
+    if(document.getElementById('erRelease').checked && untouched.length){
+      await supabaseClient.from('leads').update({ owner_email: null }).in('id', untouched).eq('owner_email', currentUserEmail().toLowerCase()).eq('touch_count', 0);
+    }
+    await supabaseClient.from('call_sheets').update({ status:'Done', results: tally, finished_at: new Date().toISOString() }).eq('id', sheet.id);
+    toast(`Saved ${tally.called} calls${tally.followups?`, ${tally.followups} follow-ups added to your To-Do`:''}`);
+    renderOneSheet(sheet.id);
+  };
+  document.getElementById('erSave').onclick = save;
+  document.getElementById('erSave2').onclick = save;
 }
 
 if(typeof routes !== 'undefined') routes.leads = renderLeadFinder;
