@@ -90,6 +90,13 @@ Five agents work in your own Outlook and the CRM:
 - Every action goes into the `assistant_log` table. Emails and meetings with CRM contacts also show up in their activity history.
 - Each person connects their own Outlook. Nobody can act in someone else's mailbox.
 
+## Phone widget (your to-dos on your phone)
+
+- **Settings → Phone widget** makes a private link for your own to-do list. Add it to Claude as a connector named "CRM To-dos".
+- The link can list your open to-dos and mark them done. It can't see anyone else's list or anything else in the CRM.
+- The database keeps only a hash of the link's code. "Make a new link" and "Turn off" stop the old one right away.
+- To turn it on: run `schema_v21.sql`, then deploy the `todo-widget` function with **Verify JWT off** (the code in the link is the key).
+
 ## Turning it on (one-time, about 30 minutes)
 
 1. **Run the database updates.**

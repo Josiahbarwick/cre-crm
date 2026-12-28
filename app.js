@@ -2886,6 +2886,10 @@ function renderSettings(){
         <div class="panel-head"><h3>Your profile</h3></div>
         <div class="panel-body"><p>Loading…</p></div>
       </div>
+      <div class="panel" id="st_widgetPanel">
+        <div class="panel-head"><h3>Phone widget</h3></div>
+        <div class="panel-body"><p>Loading…</p></div>
+      </div>
       <div class="panel" id="st_assistantPanel">
         <div class="panel-head"><h3>Assistant connections</h3></div>
         <div class="panel-body"><p>Loading…</p></div>
@@ -2911,6 +2915,7 @@ function renderSettings(){
   view.querySelector('#st_seed').onclick = loadSampleData;
   view.querySelector('#st_wipe').onclick = wipeAllData;
   if(typeof renderProfileSettings === 'function') renderProfileSettings(view.querySelector('#st_profilePanel'));
+  if(typeof renderWidgetSettings === 'function') renderWidgetSettings(view.querySelector('#st_widgetPanel'));
   if(typeof renderAssistantSettings === 'function') renderAssistantSettings(view.querySelector('#st_assistantPanel'));
 }
 

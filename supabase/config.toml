@@ -1,0 +1,3 @@
+# Claude has no CRM login. The private code in the address is the key, and the database checks it.
+[functions.todo-widget]
+verify_jwt = false

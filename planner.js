@@ -646,4 +646,43 @@ async function renderProfileSettings(panel){
   };
 }
 
+/* =====================================================================
+   PHONE WIDGET (Settings) — a private link that shows your to-dos on your phone
+   ===================================================================== */
+async function renderWidgetSettings(panel, freshCode){
+  if(!panel) return;
+  const body = panel.querySelector('.panel-body');
+  const { data, error } = await supabaseClient.from('widget_links').select('created_at,last_used_at').eq('user_id', currentUserId()).maybeSingle();
+  if(error){ body.innerHTML = `<p>Your phone widget link lives here after the database update (<b>schema_v21.sql</b>).</p>`; return; }
+  const when = d => new Date(d).toLocaleString('en-US',{ month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
+  const url = freshCode ? `${SUPABASE_URL}/functions/v1/todo-widget/${freshCode}` : '';
+  body.innerHTML = `
+    <p>See your to-dos on your phone and tick them off there. The link works like a password: it opens your to-do list and nothing else, so don't share it.</p>
+    ${url ? `<div class="form-grid"><label class="full">Your private link (shown once)<input type="text" id="wl_url" readonly value="${esc(url)}"></label></div>
+      <p class="cell-sub" style="margin-top:10px;">In Claude, open Connectors, add a custom connector named <b>CRM To-dos</b>, and paste this link as its address.</p>`
+    : data ? `<p class="cell-sub">Link made ${esc(when(data.created_at))}. ${data.last_used_at ? `Last used ${esc(when(data.last_used_at))}.` : 'Not used yet.'}</p>` : ''}
+    <div class="settings-actions">
+      ${url ? `<button class="btn gold" id="wl_copy">Copy link</button>` : `<button class="btn ${data?'outline':'gold'}" id="wl_make">${data?'Make a new link':'Create my link'}</button>`}
+      ${data ? `<button class="btn danger" id="wl_off">Turn off</button>` : ''}
+    </div>`;
+  const make = body.querySelector('#wl_make'), copy = body.querySelector('#wl_copy'), off = body.querySelector('#wl_off');
+  if(make) make.onclick = async ()=>{
+    if(data && !confirm('Make a new link? The old one stops working, so you will need to update Claude with the new link.')) return;
+    make.disabled = true;
+    const { data: code, error: e } = await supabaseClient.rpc('create_widget_link');
+    if(e){ make.disabled = false; toast('Could not make a link: '+e.message); return; }
+    renderWidgetSettings(panel, code);
+  };
+  if(copy) copy.onclick = async ()=>{
+    try{ await navigator.clipboard.writeText(url); toast('Link copied'); }
+    catch(e){ body.querySelector('#wl_url').select(); toast('Press Ctrl+C or Cmd+C to copy'); }
+  };
+  if(off) off.onclick = async ()=>{
+    if(!confirm('Turn off your phone widget link?')) return;
+    const { error: e } = await supabaseClient.from('widget_links').delete().eq('user_id', currentUserId());
+    if(e){ toast('Failed: '+e.message); return; }
+    toast('Link turned off'); renderWidgetSettings(panel);
+  };
+}
+
 if(typeof routes !== 'undefined'){ routes.todos = renderTodos; routes.calendar = renderCalendar; }
